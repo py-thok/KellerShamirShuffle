@@ -5,7 +5,6 @@
 #include "iterator_selvec.h"
 #include "vectors.h"
 #include "my_permute.h"
-#include "my_shuffle_2.h"
 #include "keller_shuffle.h"
 #include "rpm_shuffle.h"
 
@@ -1723,7 +1722,6 @@ inline void mpc_comm<mpc_int>::clear_resource() {
 	rand_sum.clear();
 	for (int i(1); i <= MAXLEN_SELVEC; ++i) rand_selvec[i].clear();
 	clear_perm_mat_resources<mpc_int>(this);
-	clear_shuffle_2_resources<mpc_int>(this);
 	clear_keller_shuffle_resources<mpc_int>(this);
 	clear_rpm_shuffle_resources<mpc_int>(this);
 }
@@ -2049,15 +2047,6 @@ void mpc_comm<mpc_int>::prepare(mpc_manifest<mpc_int> realmani, bool output, boo
 	}
 	END_PARALLEL_MANI(*this);
 	realmani.perm_mat_descriptors.clear();
-
-	DO_PARALLEL_MANI(*this);
-	clear_shuffle_2_resources<mpc_int>(this);
-	for (const auto& d : realmani.shuffle_2_descriptors) {
-		instantiate_shuffle_2_resources<mpc_int>(*this, d);
-		STAGE_PARALLEL_MANI(*this);
-	}
-	END_PARALLEL_MANI(*this);
-	realmani.shuffle_2_descriptors.clear();
 
 	DO_PARALLEL_MANI(*this);
 	clear_keller_shuffle_resources<mpc_int>(this);

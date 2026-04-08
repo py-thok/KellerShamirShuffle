@@ -3,14 +3,10 @@
  * For each protocol: run offline -> prepare -> online, then verify leftover
  * rand resources are within acceptable bound (waste < 20% of allocated).
  *
- * Tests multiple (sz, len) combinations to ensure allocation is precise.
- *
  * Allocation/consumption summary (n=parties, sz=size, len=vector length):
  * cnt_rand_double counts Beaver triples (each triple = 2 mpc_int in storage).
  *
- * my_shuffle_2_auto: cnt_rand = n * sz * len, cnt_rand_double = n * num_batches * sz * len
- *
- * keller_shuffle: cnt_rand_double = n * num_batches * sz * len
+ * my_shuffle: cnt_rand_double = n * num_batches * sz * len
  *
  * rpm_shuffle: cnt_rand_double = RPM_Q*(2n-1)*s^3 + RPM_Q*s^2*len,
  *   cnt_rand = RPM_Q*2*n*s^2
@@ -21,8 +17,8 @@
 #include <gtest/gtest.h>
 #include <boost/mpi.hpp>
 #include <functional>
-#include <vector>
 #include <utility>
+#include <vector>
 
 #include "global.h"
 #include "field_int.h"
@@ -31,9 +27,7 @@
 #include "mpc_communicator.h"
 #include "mpc_communicator.ipp"
 #include "mpc_manifest.h"
-#include "opt_batch_table.h"
-#include "my_shuffle_auto.h"
-#include "keller_shuffle.h"
+#include "my_shuffle.h"
 #include "rpm_shuffle.h"
 
 namespace mpi = boost::mpi;
@@ -43,10 +37,8 @@ using mpc_int = field_int_128;
 static mpi::environment* g_env = nullptr;
 static mpi::communicator* g_world = nullptr;
 
-// Waste threshold: leftover / allocated must be < this (20%)
 static constexpr double MAX_WASTE_RATIO = 0.20;
 
-// (sz, len) combinations for protocols using opt_batch_table
 static const std::vector<std::pair<int, int>> SZ_LEN_COMBOS = {
     {4, 1}, {4, 2}, {4, 16},
     {8, 1}, {8, 2}, {8, 16},
@@ -55,22 +47,11 @@ static const std::vector<std::pair<int, int>> SZ_LEN_COMBOS = {
     {64, 1}, {64, 2}, {64, 16},
 };
 
-// (sz, len) for rpm_shuffle: sz must be perfect square (4, 16, 64)
 static const std::vector<std::pair<int, int>> RPM_SZ_LEN_COMBOS = {
     {4, 1}, {4, 2}, {4, 16},
     {16, 1}, {16, 2}, {16, 16},
     {64, 1}, {64, 2}, {64, 16},
 };
-
-static void ensure_opt_batch_entry(opt_batch_table& table, int sz, int len) {
-    if (!table.has(sz, len)) {
-        int logn = 0;
-        for (int s = sz; s > 1; s /= 2) ++logn;
-        int depth = 2 * logn - 1;
-        int batch = std::min(4, std::max(1, depth / 2));
-        table.data[{sz, len}] = batch;
-    }
-}
 
 class RandWasteTest : public ::testing::Test {
 protected:
@@ -82,9 +63,6 @@ protected:
             GTEST_SKIP() << "Need at least 3 MPI ranks, got " << g_world->size();
         }
         com = std::make_unique<mpc_comm<mpc_int>>(*g_env, *g_world);
-        table = load_opt_batch_table("opt_batch_table.csv");
-        for (const auto& [sz, len] : SZ_LEN_COMBOS) ensure_opt_batch_entry(table, sz, len);
-        for (const auto& [sz, len] : RPM_SZ_LEN_COMBOS) ensure_opt_batch_entry(table, sz, len);
     }
 
     void run_and_check_waste(const char* name, int sz, int len,
@@ -122,10 +100,9 @@ protected:
     }
 
     std::unique_ptr<mpc_comm<mpc_int>> com;
-    opt_batch_table table;
 };
 
-TEST_F(RandWasteTest, MyShuffle2Auto) {
+TEST_F(RandWasteTest, MyShuffle) {
     for (const auto& [sz, len] : SZ_LEN_COMBOS) {
         std::vector<mpc_int> plain(sz * len);
         if (com->me == 0) {
@@ -133,9 +110,9 @@ TEST_F(RandWasteTest, MyShuffle2Auto) {
         }
         mpi::broadcast(com->world, plain.data(), sz * len, 0);
 
-        run_and_check_waste("my_shuffle_2_auto", sz, len,
+        run_and_check_waste("my_shuffle", sz, len,
             [&](mpc_manifest<mpc_int>& mani) {
-                my_shuffle_2_auto(*com, sz, len, &mani, table);
+                my_shuffle(*com, sz, &mani, len);
             },
             [&]() {
                 vectors<mpc_int> val(sz, len);
@@ -143,31 +120,7 @@ TEST_F(RandWasteTest, MyShuffle2Auto) {
                     for (int j = 0; j < len; ++j)
                         val[i][j] = plain[i * len + j];
                 com->share(0, val.data(), sz * len);
-                my_shuffle_2_auto(*com, val, sz, table);
-                com->recon(val.data(), sz * len);
-            });
-    }
-}
-
-TEST_F(RandWasteTest, KellerShuffle) {
-    for (const auto& [sz, len] : SZ_LEN_COMBOS) {
-        std::vector<mpc_int> plain(sz * len);
-        if (com->me == 0) {
-            for (int i = 0; i < sz * len; ++i) plain[i] = static_cast<int>(i + 1);
-        }
-        mpi::broadcast(com->world, plain.data(), sz * len, 0);
-
-        run_and_check_waste("keller_shuffle", sz, len,
-            [&](mpc_manifest<mpc_int>& mani) {
-                keller_shuffle(*com, sz, &mani, len);
-            },
-            [&]() {
-                vectors<mpc_int> val(sz, len);
-                for (int i = 0; i < sz; ++i)
-                    for (int j = 0; j < len; ++j)
-                        val[i][j] = plain[i * len + j];
-                com->share(0, val.data(), sz * len);
-                keller_shuffle(*com, val, sz);
+                my_shuffle(*com, val, sz);
                 com->recon(val.data(), sz * len);
             });
     }

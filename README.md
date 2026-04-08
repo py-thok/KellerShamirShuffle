@@ -2,7 +2,7 @@
 
 This is the code for paper *SLIDE: Shuffle Shamir Secret Shares Uniformly with Linear Online Communication and Guaranteed Output Delivery*.
 
-The code implements Shamir secret sharing schemes with several shuffle protocols: `my_shuffle_2_auto`, `keller_shuffle`, and `rpm_shuffle`.
+The code implements Shamir secret sharing schemes with several shuffle protocols: `my_shuffle` and `rpm_shuffle`.
 
 The protocols are implemented with semi-honest security for benchmarking efficiency. Please note that this code has not undergone a formal security audit and is intended for research and experimental purposes only.
 
@@ -27,7 +27,7 @@ cmake ..
 make
 ```
 
-This builds the main executable `SLIDE`, the `opt_batch` tool, and `benchmark_shuffle`.
+This builds the main executable `SLIDE` and `benchmark_shuffle`.
 
 **Number of parties:** The number of MPI parties is controlled by `MPI_NUM_PARTIES` in `CMakeLists.txt` (default: 5). Configure at build time:
 
@@ -43,21 +43,9 @@ Note that since the code is based on Shamir secret sharing, `MPI_NUM_PARTIES` mu
 
 
 
-Benchmarks compare shuffle protocols across different `sz` (number of rows) and `len` (row length) parameters. Benchmarking relies on an additional config file `opt_batch_table.csv` which lists the optimal `batch_size` for `my_shuffle_2_auto` across different sz-and-len pair. **You can either use the default csv file already contained in the repo, or delete it and re-generate it**. 
+Benchmarks compare shuffle protocols across different `sz` (number of rows) and `len` (row length) parameters.
 
-The variable `batch_size` corresponds to the tunable parameter `k` in the paper, which trades off between communication and computation cost.
-
-### Step 1: Generate the optimal batch table [OPTIONAL]
-
-```bash
-rm opt_batch_table.csv
-cd build
-make run_opt_batch
-```
-
-This runs `opt_batch` with `MPI_NUM_PARTIES` processes (default: 5) and writes `opt_batch_table.csv` to the project root. The tool may take a while for large `sz` values.
-
-### Step 2: Run benchmarks
+### Run benchmarks
 
 **Option A — Using the Make targets:**
 
@@ -87,7 +75,6 @@ make run_benchmarks_len   # scaling by row length
 - `--n-parties N` — Number of MPI parties (default: 5)
 - `--time-limit SEC` — Timeout per (sz, len) run (default: 600)
 - `--build-dir DIR` — Build directory (default: `build`)
-- `--opt-table PATH` — Path to `opt_batch_table.csv` (default: project root)
 - `--force` — Re-run even if result files already exist
 
 **Example:**
@@ -98,7 +85,7 @@ make run_benchmarks_len   # scaling by row length
 
 Results are written to `build/results/` as `sz{SZ}_len{LEN}.csv`, one file per (sz, len) combination.
 
-### Step 3: Interpret results
+### Interpret results
 
 Each CSV contains columns:
 - `protocol`, `sz`, `len`
@@ -113,10 +100,10 @@ Each CSV contains columns:
 
 ```bash
 cd build
-mpiexec -n 5 ./benchmark_shuffle --protocol my_shuffle_2_auto --sz 4096 --len 16 --opt-table ../opt_batch_table.csv
+mpiexec -n 5 ./benchmark_shuffle --protocol my_shuffle --sz 4096 --len 16
 ```
 
-Protocols: `my_shuffle_2_auto`, `keller_shuffle`, `rpm_shuffle`.
+Protocols: `my_shuffle`, `rpm_shuffle`.
 
 **Note:** `rpm_shuffle` requires `sz` to be a perfect square whose square root is a power of 2 (e.g., 4, 16, 64).
 

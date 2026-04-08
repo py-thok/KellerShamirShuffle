@@ -20,15 +20,6 @@ struct perm_mat_descriptor {
 };
 
 /*
- * Descriptor for shuffle_2 resource.
- */
-struct shuffle_descriptor {
-	int sz;
-	int batch_size;
-	int len = 1;
-};
-
-/*
  * Descriptor for Keller shuffle (batch_size=1 fixed).
  */
 struct keller_shuffle_descriptor {
@@ -129,9 +120,6 @@ public:
 	/* Descriptors for perm_mat resources; instantiated during prepare(). */
 	std::vector<perm_mat_descriptor> perm_mat_descriptors;
 
-	/* Descriptors for shuffle_2 resources (linear online communication). */
-	std::vector<shuffle_descriptor> shuffle_2_descriptors;
-
 	/* Descriptors for Keller shuffle resources (batch_size=1). */
 	std::vector<keller_shuffle_descriptor> keller_shuffle_descriptors;
 
@@ -179,8 +167,6 @@ void mpc_manifest<mpc_int>::parallel(const mpc_manifest& mani) {
 		cnt_rand_selvec[i] += mani.cnt_rand_selvec[i];
 	for (const auto& d : mani.perm_mat_descriptors)
 		perm_mat_descriptors.push_back(d);
-	for (const auto& d : mani.shuffle_2_descriptors)
-		shuffle_2_descriptors.push_back(d);
 	for (const auto& d : mani.keller_shuffle_descriptors)
 		keller_shuffle_descriptors.push_back(d);
 	for (const auto& d : mani.rpm_shuffle_descriptors)
@@ -202,8 +188,6 @@ void mpc_manifest<mpc_int>::sum_up(const mpc_manifest& mani) {
 		cnt_rand_selvec[i] += mani.cnt_rand_selvec[i];
 	for (const auto& d : mani.perm_mat_descriptors)
 		perm_mat_descriptors.push_back(d);
-	for (const auto& d : mani.shuffle_2_descriptors)
-		shuffle_2_descriptors.push_back(d);
 	for (const auto& d : mani.keller_shuffle_descriptors)
 		keller_shuffle_descriptors.push_back(d);
 	for (const auto& d : mani.rpm_shuffle_descriptors)

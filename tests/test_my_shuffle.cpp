@@ -1,6 +1,6 @@
 /**
- * GTest suite for keller_shuffle (batch_size=1 fixed).
- * Run with: mpiexec -n 5 test_keller_shuffle
+ * GTest suite for my_shuffle.
+ * Run with: mpiexec -n 5 test_my_shuffle
  * Requires at least 3 parties (n>=3).
  */
 
@@ -14,7 +14,7 @@
 #include "mpc_communicator.h"
 #include "mpc_communicator.ipp"
 #include "mpc_manifest.h"
-#include "keller_shuffle.h"
+#include "my_shuffle.h"
 
 namespace mpi = boost::mpi;
 
@@ -23,7 +23,7 @@ using mpc_int = field_int_128;
 static mpi::environment* g_env = nullptr;
 static mpi::communicator* g_world = nullptr;
 
-class KellerShuffleTest : public ::testing::Test {
+class MyShuffleTest : public ::testing::Test {
 protected:
     void SetUp() override {
         if (!g_env || !g_world) {
@@ -38,7 +38,7 @@ protected:
     std::unique_ptr<mpc_comm<mpc_int>> com;
 };
 
-TEST_F(KellerShuffleTest, PrepareThenShuffle) {
+TEST_F(MyShuffleTest, PrepareThenShuffle) {
     const int sz = 64, len = 2;
 
     std::vector<mpc_int> plain(sz * len);
@@ -48,7 +48,7 @@ TEST_F(KellerShuffleTest, PrepareThenShuffle) {
     mpi::broadcast(com->world, plain.data(), sz * len, 0);
 
     mpc_manifest<mpc_int> mani = {};
-    keller_shuffle(*com, sz, &mani, len);
+    my_shuffle(*com, sz, &mani, len);
     com->prepare(mani);
 
     vectors<mpc_int> val(sz, len);
@@ -57,7 +57,7 @@ TEST_F(KellerShuffleTest, PrepareThenShuffle) {
             val[i][j] = plain[i * len + j];
     com->share(0, val.data(), sz * len);
 
-    keller_shuffle(*com, val, sz);
+    my_shuffle(*com, val, sz);
 
     com->recon(val.data(), sz * len);
 
@@ -69,7 +69,7 @@ TEST_F(KellerShuffleTest, PrepareThenShuffle) {
     EXPECT_EQ(sorted_plain, sorted_val);
 }
 
-TEST_F(KellerShuffleTest, PrepareThenShuffleArrayOfVectors) {
+TEST_F(MyShuffleTest, PrepareThenShuffleArrayOfVectors) {
     const int sz = 64, len = 2;
 
     std::vector<mpc_int> plain(sz * len);
@@ -79,7 +79,7 @@ TEST_F(KellerShuffleTest, PrepareThenShuffleArrayOfVectors) {
     mpi::broadcast(com->world, plain.data(), sz * len, 0);
 
     mpc_manifest<mpc_int> mani = {};
-    keller_shuffle(*com, sz, &mani, len);
+    my_shuffle(*com, sz, &mani, len);
     com->prepare(mani);
 
     vectors<mpc_int> flat_val(sz, len);
@@ -95,7 +95,7 @@ TEST_F(KellerShuffleTest, PrepareThenShuffleArrayOfVectors) {
             val[i].at(j) = flat_val[i][j];
     }
 
-    keller_shuffle(*com, val.data(), sz);
+    my_shuffle(*com, val.data(), sz);
 
     for (int i = 0; i < sz; ++i)
         for (int j = 0; j < len; ++j)

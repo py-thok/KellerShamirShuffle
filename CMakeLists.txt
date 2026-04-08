@@ -37,7 +37,7 @@ target_link_libraries(SLIDE ${MPI_LIBRARIES})
 set(CPACK_PROJECT_NAME ${PROJECT_NAME})
 set(CPACK_PROJECT_VERSION ${PROJECT_VERSION})
 
-# Number of MPI parties (used by run, example, tests, opt_batch, benchmarks)
+# Number of MPI parties (used by run, example, tests, benchmarks)
 set(MPI_NUM_PARTIES "5" CACHE STRING "Number of MPI parties")
 
 #target_compile_features(SLIDE PUBLIC cxx_std_20)
@@ -105,11 +105,11 @@ if(GTest_FOUND)
         ENVIRONMENT "OMPI_ALLOW_RUN_AS_ROOT=1;OMPI_ALLOW_RUN_AS_ROOT_CONFIRM=1"
     )
 
-    # --- GTest for my_shuffle_2 ---
-    add_executable(test_my_shuffle_2 tests/test_my_shuffle_2.cpp)
-    target_include_directories(test_my_shuffle_2 PRIVATE include ${Boost_INCLUDE_DIRS} ${MPI_INCLUDE_PATH})
-    target_link_libraries(test_my_shuffle_2 GTest::gtest ${MPI_LIBRARIES} ${Boost_LIBRARIES})
-    target_sources(test_my_shuffle_2 PRIVATE
+    # --- GTest for my_shuffle ---
+    add_executable(test_my_shuffle tests/test_my_shuffle.cpp)
+    target_include_directories(test_my_shuffle PRIVATE include ${Boost_INCLUDE_DIRS} ${MPI_INCLUDE_PATH})
+    target_link_libraries(test_my_shuffle GTest::gtest ${MPI_LIBRARIES} ${Boost_LIBRARIES})
+    target_sources(test_my_shuffle PRIVATE
         src/secret_share.cpp
         src/polynomial.cpp
         src/field_int.cpp
@@ -119,46 +119,8 @@ if(GTest_FOUND)
         src/math_gadget.cpp
         src/Benes_network.cpp
     )
-    add_test(NAME my_shuffle_2_tests COMMAND mpiexec -n ${MPI_NUM_PARTIES} ${CMAKE_CURRENT_BINARY_DIR}/test_my_shuffle_2)
-    set_tests_properties(my_shuffle_2_tests PROPERTIES
-        ENVIRONMENT "OMPI_ALLOW_RUN_AS_ROOT=1;OMPI_ALLOW_RUN_AS_ROOT_CONFIRM=1"
-    )
-
-    # --- GTest for my_shuffle_auto ---
-    add_executable(test_my_shuffle_auto tests/test_my_shuffle_auto.cpp)
-    target_include_directories(test_my_shuffle_auto PRIVATE include ${Boost_INCLUDE_DIRS} ${MPI_INCLUDE_PATH})
-    target_link_libraries(test_my_shuffle_auto GTest::gtest ${MPI_LIBRARIES} ${Boost_LIBRARIES})
-    target_sources(test_my_shuffle_auto PRIVATE
-        src/secret_share.cpp
-        src/polynomial.cpp
-        src/field_int.cpp
-        src/random_dis.cpp
-        src/timer.cpp
-        src/mpc_log.cpp
-        src/math_gadget.cpp
-        src/Benes_network.cpp
-    )
-    add_test(NAME my_shuffle_auto_tests COMMAND mpiexec -n ${MPI_NUM_PARTIES} ${CMAKE_CURRENT_BINARY_DIR}/test_my_shuffle_auto)
-    set_tests_properties(my_shuffle_auto_tests PROPERTIES
-        ENVIRONMENT "OMPI_ALLOW_RUN_AS_ROOT=1;OMPI_ALLOW_RUN_AS_ROOT_CONFIRM=1"
-    )
-
-    # --- GTest for keller_shuffle ---
-    add_executable(test_keller_shuffle tests/test_keller_shuffle.cpp)
-    target_include_directories(test_keller_shuffle PRIVATE include ${Boost_INCLUDE_DIRS} ${MPI_INCLUDE_PATH})
-    target_link_libraries(test_keller_shuffle GTest::gtest ${MPI_LIBRARIES} ${Boost_LIBRARIES})
-    target_sources(test_keller_shuffle PRIVATE
-        src/secret_share.cpp
-        src/polynomial.cpp
-        src/field_int.cpp
-        src/random_dis.cpp
-        src/timer.cpp
-        src/mpc_log.cpp
-        src/math_gadget.cpp
-        src/Benes_network.cpp
-    )
-    add_test(NAME keller_shuffle_tests COMMAND mpiexec -n ${MPI_NUM_PARTIES} ${CMAKE_CURRENT_BINARY_DIR}/test_keller_shuffle)
-    set_tests_properties(keller_shuffle_tests PROPERTIES
+    add_test(NAME my_shuffle_tests COMMAND mpiexec -n ${MPI_NUM_PARTIES} ${CMAKE_CURRENT_BINARY_DIR}/test_my_shuffle)
+    set_tests_properties(my_shuffle_tests PROPERTIES
         ENVIRONMENT "OMPI_ALLOW_RUN_AS_ROOT=1;OMPI_ALLOW_RUN_AS_ROOT_CONFIRM=1"
     )
 
@@ -208,28 +170,6 @@ if(GTest_FOUND)
     )
 endif()
 
-# --- opt_batch: find optimal batch_size for my_shuffle_2 ---
-add_executable(opt_batch tools/opt_batch.cpp)
-target_include_directories(opt_batch PRIVATE include ${Boost_INCLUDE_DIRS} ${MPI_INCLUDE_PATH})
-target_link_libraries(opt_batch ${MPI_LIBRARIES} ${Boost_LIBRARIES})
-target_sources(opt_batch PRIVATE
-    src/secret_share.cpp
-    src/polynomial.cpp
-    src/field_int.cpp
-    src/random_dis.cpp
-    src/timer.cpp
-    src/mpc_log.cpp
-    src/math_gadget.cpp
-    src/Benes_network.cpp
-)
-set_target_properties(opt_batch PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR})
-add_custom_target(run_opt_batch
-    COMMAND mpiexec -n ${MPI_NUM_PARTIES} ${CMAKE_BINARY_DIR}/opt_batch --output ${CMAKE_SOURCE_DIR}/opt_batch_table.csv
-    DEPENDS opt_batch
-    WORKING_DIRECTORY ${CMAKE_BINARY_DIR}
-    COMMENT "Finding optimal batch_size for all sz*len<2^20"
-)
-
 # --- benchmark_shuffle: benchmark all shuffle protocols ---
 # sz and len lists must be set at configure time (no defaults)
 add_executable(benchmark_shuffle tools/benchmark_shuffle.cpp)
@@ -259,7 +199,6 @@ add_custom_target(run_benchmarks_sz
         --time-limit "${BENCHMARK_TIME_LIMIT}"
         --n-parties ${MPI_NUM_PARTIES}
         --build-dir ${CMAKE_BINARY_DIR}
-        --opt-table ${CMAKE_SOURCE_DIR}/opt_batch_table.csv
     DEPENDS benchmark_shuffle
     WORKING_DIRECTORY ${CMAKE_BINARY_DIR}
     COMMENT "Running benchmarks: vary sz (256..262144), len=1"
@@ -274,7 +213,6 @@ add_custom_target(run_benchmarks_len
         --time-limit "${BENCHMARK_TIME_LIMIT}"
         --n-parties ${MPI_NUM_PARTIES}
         --build-dir ${CMAKE_BINARY_DIR}
-        --opt-table ${CMAKE_SOURCE_DIR}/opt_batch_table.csv
     DEPENDS benchmark_shuffle
     WORKING_DIRECTORY ${CMAKE_BINARY_DIR}
     COMMENT "Running benchmarks: vary len (1..2048), sz=4096"

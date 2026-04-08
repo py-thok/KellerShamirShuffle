@@ -4,7 +4,6 @@
 # results/ folder.
 #
 # Prerequisites:
-#   - opt_batch_table is built (run: make run_opt_batch)
 #   - benchmark_shuffle is built (run: make benchmark_shuffle)
 #
 # Usage: ./scripts/run_benchmarks.sh --sz "S1,S2,..." --len "L1,L2,..." [options]
@@ -13,7 +12,7 @@
 #   --sz    Comma-separated sz values (e.g. "16,256,1024")
 #   --len   Comma-separated len values (e.g. "1,16")
 #
-# Optional: [--n-parties N] [--time-limit SEC] [--build-dir DIR] [--opt-table PATH] [--force]
+# Optional: [--n-parties N] [--time-limit SEC] [--build-dir DIR] [--force]
 
 set -e
 
@@ -21,14 +20,13 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PROJECT_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 BUILD_DIR="${PROJECT_ROOT}/build"
 OUTPUT_DIR="${BUILD_DIR}/results"
-OPT_TABLE="${PROJECT_ROOT}/opt_batch_table.csv"
 N_PARTIES=5
 TIME_LIMIT=3600
 FORCE=0
 SZ_LIST=()
 LEN_LIST=()
 
-PROTOCOLS=(my_shuffle_2_auto keller_shuffle rpm_shuffle)
+PROTOCOLS=(my_shuffle rpm_shuffle)
 
 while [[ $# -gt 0 ]]; do
     case $1 in
@@ -50,10 +48,6 @@ while [[ $# -gt 0 ]]; do
             BUILD_DIR="$2"
             shift 2
             ;;
-        --opt-table)
-            OPT_TABLE="$2"
-            shift 2
-            ;;
         --n-parties)
             N_PARTIES="$2"
             shift 2
@@ -71,7 +65,7 @@ done
 
 if [[ ${#SZ_LIST[@]} -eq 0 ]] || [[ ${#LEN_LIST[@]} -eq 0 ]]; then
     echo "ERROR: --sz and --len are required (no default values)"
-    echo "Usage: $0 --sz \"16,256,1024\" --len \"1,16\" [--n-parties 5] [--time-limit 600] [--build-dir DIR] [--opt-table PATH] [--force]"
+    echo "Usage: $0 --sz \"16,256,1024\" --len \"1,16\" [--n-parties 5] [--time-limit 600] [--build-dir DIR] [--force]"
     exit 1
 fi
 
@@ -81,12 +75,6 @@ BENCHMARK_BIN="${BUILD_DIR}/benchmark_shuffle"
 if [[ ! -f "$BENCHMARK_BIN" ]]; then
     echo "ERROR: benchmark_shuffle not found at $BENCHMARK_BIN"
     echo "Run: cd build && make benchmark_shuffle"
-    exit 1
-fi
-
-if [[ ! -f "$OPT_TABLE" ]]; then
-    echo "ERROR: opt_batch_table not found at $OPT_TABLE"
-    echo "Run: make run_opt_batch"
     exit 1
 fi
 
@@ -134,8 +122,7 @@ run_one() {
     # Use mpiexec --timeout so MPI processes are cleanly terminated; timeout -k 2 as backup
     output=$(timeout -k 2 "$TIME_LIMIT" env OMPI_ALLOW_RUN_AS_ROOT=1 OMPI_ALLOW_RUN_AS_ROOT_CONFIRM=1 \
         mpiexec --timeout "$TIME_LIMIT" -n "$N_PARTIES" "$BENCHMARK_BIN" \
-        --protocol "$protocol" --sz "$sz" --len "$len" \
-        --opt-table "$OPT_TABLE" 2>/dev/null)
+        --protocol "$protocol" --sz "$sz" --len "$len" 2>/dev/null)
     exit_code=$?
     set -e
     # 124 = timeout(1) killed; 110 = mpiexec ETIMEDOUT
