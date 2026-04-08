@@ -1,0 +1,533 @@
+/**
+ * GTest suite for mpc_communicator primitives.
+ * Run with: mpiexec -n 5 test_mpc_communicator
+ * Requires at least 3 parties (n>=3).
+ */
+
+#include <gtest/gtest.h>
+#include <boost/mpi.hpp>
+
+#include "global.h"
+#include "field_int.h"
+#include "secret_share.h"
+#include "random_dis.h"
+#include "mpc_communicator.h"
+#include "mpc_communicator.ipp"
+
+namespace mpi = boost::mpi;
+
+using mpc_int = field_int_128;
+
+// MPI environment and communicator - must outlive all tests
+static mpi::environment* g_env = nullptr;
+static mpi::communicator* g_world = nullptr;
+
+class MpcCommunicatorTest : public ::testing::Test {
+protected:
+    void SetUp() override {
+        if (!g_env || !g_world) {
+            GTEST_SKIP() << "MPI not initialized (run with mpiexec)";
+        }
+        if (g_world->size() < 3) {
+            GTEST_SKIP() << "Need at least 3 MPI ranks, got " << g_world->size();
+        }
+        com = std::make_unique<mpc_comm<mpc_int>>(*g_env, *g_world);
+    }
+
+    std::unique_ptr<mpc_comm<mpc_int>> com;
+};
+
+// --- Share & Recon (Shamir) ---
+TEST_F(MpcCommunicatorTest, ShareReconSingle) {
+    mpc_int secret = 42;
+    int sharer = 0;
+    com->share(sharer, secret);
+    com->recon(secret);
+    EXPECT_EQ(secret, 42);
+}
+
+TEST_F(MpcCommunicatorTest, ShareReconArray) {
+    const size_t sz = 10;
+    std::vector<mpc_int> vals(sz);
+    for (size_t i = 0; i < sz; ++i) vals[i] = static_cast<int>(i);
+    int sharer = 1;
+    com->share(sharer, vals.data(), sz);
+    com->recon(vals.data(), sz);
+    for (size_t i = 0; i < sz; ++i) {
+        EXPECT_EQ(vals[i], static_cast<int>(i));
+    }
+}
+
+TEST_F(MpcCommunicatorTest, ShareReconVector) {
+    std::vector<mpc_int> vals = {1, 2, 3, 4, 5};
+    int sharer = 0;
+    com->share(sharer, vals, vals.size());
+    com->recon(vals, vals.size());
+    EXPECT_EQ(vals.size(), 5u);
+    for (size_t i = 0; i < vals.size(); ++i) {
+        EXPECT_EQ(vals[i], static_cast<int>(i + 1));
+    }
+}
+
+TEST_F(MpcCommunicatorTest, ReconForWho) {
+    mpc_int val = 100;
+    int sharer = 0;
+    com->share(sharer, val);
+    int recon_who = com->n - 1;
+    com->recon(recon_who, &val, 1);
+    com->broadcast(val, recon_who);
+    EXPECT_EQ(val, 100);
+}
+
+TEST_F(MpcCommunicatorTest, ReconWithWho) {
+    const size_t sz = 5;
+    std::vector<mpc_int> vals(sz);
+    for (size_t i = 0; i < sz; ++i) vals[i] = static_cast<int>(i * 10);
+    int sharer = 0;
+    com->share(sharer, vals.data(), sz);
+    std::vector<int> who;
+    for (int i = 0; i <= com->thres + 1 && i < com->n; ++i) who.push_back(i);
+    if (who.size() <= static_cast<size_t>(com->thres + 1)) return;  // need enough parties
+    com->recon(who, vals.data(), sz);
+    for (size_t i = 0; i < sz; ++i) {
+        EXPECT_EQ(vals[i], static_cast<int>(i * 10));
+    }
+}
+
+TEST_F(MpcCommunicatorTest, ReconVectors) {
+    vectors<mpc_int> vec(3, 4);
+    for (size_t i = 0; i < vec.size(); ++i) vec.data()[i] = static_cast<int>(i);
+    int sharer = 0;
+    com->share(sharer, vec.data(), vec.size());
+    com->recon(vec);
+    for (size_t i = 0; i < vec.size(); ++i) {
+        EXPECT_EQ(vec.data()[i], static_cast<int>(i));
+    }
+}
+
+// --- Additive Share & Recon ---
+TEST_F(MpcCommunicatorTest, AdditiveShareReconSingle) {
+    mpc_int val = 123;
+    int sharer = 0;
+    com->additive_share(sharer, val);
+    com->additive_recon(val);
+    EXPECT_EQ(val, 123);
+}
+
+TEST_F(MpcCommunicatorTest, AdditiveShareReconArray) {
+    const size_t sz = 8;
+    std::vector<mpc_int> vals(sz);
+    for (size_t i = 0; i < sz; ++i) vals[i] = static_cast<int>(i + 1);
+    int sharer = 1;
+    com->additive_share(sharer, vals.data(), sz);
+    com->additive_recon(vals.data(), sz);
+    for (size_t i = 0; i < sz; ++i) {
+        EXPECT_EQ(vals[i], static_cast<int>(i + 1));
+    }
+}
+
+TEST_F(MpcCommunicatorTest, AdditiveReconFor) {
+    const size_t sz = 4;
+    std::vector<mpc_int> vals(sz);
+    for (size_t i = 0; i < sz; ++i) vals[i] = static_cast<int>(i);
+    int sharer = 0;
+    com->additive_share(sharer, vals.data(), sz);
+    int forwho = com->n - 1;
+    com->additive_recon_for(forwho, vals.data(), sz);
+    if (com->me == forwho) {
+        mpc_int expected = 0;
+        for (size_t i = 0; i < sz; ++i) expected += static_cast<int>(i);
+        mpc_int sum = 0;
+        for (size_t i = 0; i < sz; ++i) sum += vals[i];
+        EXPECT_EQ(sum, expected);
+    }
+}
+
+// --- Recon2 (2t-degree) ---
+TEST_F(MpcCommunicatorTest, Recon2Single) {
+    mpc_int a = 2, b = 3;
+    com->share(0, a);
+    com->share(1, b);
+    mpc_int c = a * b;  // 2t-degree
+    com->recon2(c);
+    EXPECT_EQ(c, 6);
+}
+
+TEST_F(MpcCommunicatorTest, Recon2Array) {
+    const size_t sz = 4;
+    std::vector<mpc_int> a(sz), b(sz);
+    for (size_t i = 0; i < sz; ++i) {
+        a[i] = static_cast<int>(i + 1);
+        b[i] = static_cast<int>(i + 2);
+    }
+    com->share(0, a.data(), sz);
+    com->share(1, b.data(), sz);
+    std::vector<mpc_int> c(sz);
+    for (size_t i = 0; i < sz; ++i) c[i] = a[i] * b[i];
+    com->recon2(c.data(), sz);
+    for (size_t i = 0; i < sz; ++i) {
+        EXPECT_EQ(c[i], static_cast<int>((i + 1) * (i + 2)));
+    }
+}
+
+// --- to_additive / to_shamir ---
+TEST_F(MpcCommunicatorTest, ToAdditiveToShamir) {
+    mpc_int val = 77;
+    com->share(0, val);
+    com->to_additive(val);
+    com->additive_recon(val);
+    EXPECT_EQ(val, 77);
+}
+
+TEST_F(MpcCommunicatorTest, ToShamirFromAdditive) {
+    mpc_int val = 55;
+    com->additive_share(0, val);
+    com->to_shamir(val);
+    com->recon(val);
+    EXPECT_EQ(val, 55);
+}
+
+TEST_F(MpcCommunicatorTest, ToAdditiveArray) {
+    const size_t sz = 4;
+    std::vector<mpc_int> vals(sz);
+    for (size_t i = 0; i < sz; ++i) vals[i] = static_cast<int>(i);
+    com->share(0, vals.data(), sz);
+    com->to_additive(vals.data(), sz);
+    com->additive_recon(vals.data(), sz);
+    for (size_t i = 0; i < sz; ++i) {
+        EXPECT_EQ(vals[i], static_cast<int>(i));
+    }
+}
+
+// --- Mul ---
+TEST_F(MpcCommunicatorTest, Mul) {
+    mpc_int a = 4, b = 5;
+    com->share(0, a);
+    com->share(1, b);
+    mpc_int c = com->mul(a, b);
+    com->reduce(&c, 1);
+    com->recon(c);
+    EXPECT_EQ(c, 20);
+}
+
+TEST_F(MpcCommunicatorTest, MulArray) {
+    const size_t sz = 4;
+    std::vector<mpc_int> a(sz), b(sz), res(sz);
+    for (size_t i = 0; i < sz; ++i) {
+        a[i] = static_cast<int>(i + 1);
+        b[i] = static_cast<int>(i + 1);
+    }
+    com->share(0, a.data(), sz);
+    com->share(1, b.data(), sz);
+    com->mul(a.data(), b.data(), res.data(), sz);
+    com->reduce(res.data(), sz);
+    com->recon(res.data(), sz);
+    for (size_t i = 0; i < sz; ++i) {
+        EXPECT_EQ(res[i], static_cast<int>((i + 1) * (i + 1)));
+    }
+}
+
+TEST_F(MpcCommunicatorTest, MulPub) {
+    mpc_int a = 6, b = 7;
+    com->share(0, a);
+    com->share(1, b);
+    mpc_int c = com->mul_pub(a, b);
+    EXPECT_EQ(c, 42);
+}
+
+// --- Inv ---
+TEST_F(MpcCommunicatorTest, Inv) {
+    mpc_int val = 7;  // 7 * inv(7) = 1
+    com->share(0, val);
+    mpc_int inv_val = com->inv(val);
+    mpc_int prod = com->mul(val, inv_val);
+    com->reduce(&prod, 1);
+    com->recon(prod);
+    EXPECT_EQ(prod, 1);
+}
+
+TEST_F(MpcCommunicatorTest, InvArray) {
+    const size_t sz = 3;
+    std::vector<mpc_int> vals(sz), res(sz);
+    vals[0] = 2; vals[1] = 3; vals[2] = 5;
+    com->share(0, vals.data(), sz);
+    com->inv(vals.data(), res.data(), sz);
+    for (size_t i = 0; i < sz; ++i) {
+        mpc_int prod = com->mul(vals[i], res[i]);
+        com->reduce(&prod, 1);
+        com->recon(prod);
+        EXPECT_EQ(prod, 1);
+    }
+}
+
+// --- Reduce ---
+TEST_F(MpcCommunicatorTest, Reduce) {
+    mpc_int a = 2, b = 3;
+    com->share(0, a);
+    com->share(1, b);
+    mpc_int c = a * b;
+    com->reduce(&c, 1);
+    com->recon(c);
+    EXPECT_EQ(c, 6);
+}
+
+// --- prepare_rand / fetch_rand ---
+TEST_F(MpcCommunicatorTest, PrepareFetchRand) {
+    com->prepare_rand(10);
+    std::vector<mpc_int> r(5);
+    com->fetch_rand(5, r.data());
+    EXPECT_EQ(r.size(), 5u);
+    com->clear_resource();
+}
+
+TEST_F(MpcCommunicatorTest, FetchRandSingle) {
+    com->prepare_rand(1);
+    mpc_int r = com->fetch_rand();
+    (void)r;
+    com->clear_resource();
+}
+
+// --- prepare_rand_double / fetch_rand_double ---
+TEST_F(MpcCommunicatorTest, PrepareFetchRandDouble) {
+    com->prepare_rand_double(5);
+    std::vector<mpc_int> r(10);  // 2 per pair
+    com->fetch_rand_double(5, r.data());
+    com->clear_resource();
+}
+
+// --- prepare_rand_bit / fetch_rand_bit ---
+TEST_F(MpcCommunicatorTest, PrepareFetchRandBit) {
+    com->prepare_rand(20);  // rand_bit needs rand
+    com->prepare_rand_bit(5);
+    std::vector<mpc_int> bits(5);
+    com->fetch_rand_bit(5, bits.data());
+    // bits are shares - reconstruct and verify they are 0 or 1
+    com->recon(bits.data(), bits.size());
+    for (size_t i = 0; i < 5; ++i) {
+        int b = static_cast<int>(bits[i]);
+        EXPECT_TRUE(b == 0 || b == 1) << "bit " << i << " = " << b;
+    }
+    com->clear_resource();
+}
+
+// --- prepare_rand_sum / fetch_rand_sum ---
+TEST_F(MpcCommunicatorTest, PrepareFetchRandSum) {
+    com->prepare_rand_sum(5, LAMBDA);
+    std::vector<mpc_int> r(5);
+    com->fetch_rand_sum(5, r.data());
+    com->clear_resource();
+}
+
+// --- prepare_rand_inv / fetch_rand_inv ---
+TEST_F(MpcCommunicatorTest, PrepareFetchRandInv) {
+    com->prepare_rand_inv(3);
+    std::vector<mpc_int> r(6);  // 2 per pair (a, a^{-1})
+    com->fetch_rand_inv(3, r.data());
+    // Verify a * a^{-1} = 1 via MPC (r values are shares)
+    for (size_t i = 0; i < 3; ++i) {
+        mpc_int prod = com->mul_pub(r[2*i], r[2*i+1]);
+        EXPECT_EQ(prod, 1);
+    }
+    com->clear_resource();
+}
+
+// --- prepare_rand_selvec / fetch_rand_selvec ---
+TEST_F(MpcCommunicatorTest, PrepareFetchRandSelvec) {
+    int len = 2;  // 2^2 = 4 elements per selection vector
+    com->prepare_rand_bit(10);  // rand_selvec[1] needs rand_bit
+    com->prepare_rand_selvec(2, len);
+    const int vec_size = (1 << len) + 1;
+    std::vector<mpc_int> res(vec_size * 2);
+    std::vector<mpc_int> ind(2);
+    com->fetch_rand_selvec(2, len, res.data(), ind.data());
+    com->clear_resource();
+}
+
+// --- prepare_rand_digit / fetch_rand_digit ---
+TEST_F(MpcCommunicatorTest, PrepareFetchRandDigit) {
+    int base = 10;
+    com->prepare_rand_bit(100);  // rand_digit needs rand_bit
+    com->prepare_rand_digit(3, base);
+    std::vector<mpc_int> r(3);
+    com->fetch_rand_digit(3, base, r.data());
+    // Reconstruct and verify values are in [0, base)
+    com->recon(r.data(), r.size());
+    for (size_t i = 0; i < 3; ++i) {
+        int v = static_cast<int>(r[i]);
+        EXPECT_GE(v, 0);
+        EXPECT_LT(v, base);
+    }
+    com->clear_resource();
+}
+
+// --- Demux ---
+TEST_F(MpcCommunicatorTest, Demux) {
+    vectors<mpc_int> bits(2, 2);  // 2 numbers, 2 bits each
+    bits[0][0] = 0; bits[0][1] = 1;
+    bits[1][0] = 1; bits[1][1] = 0;
+    com->share(0, bits.data(), bits.size());
+    vectors<mpc_int> onehot = com->demux(bits);
+    com->recon(onehot);
+    // onehot should be 2x4 (one-hot encoding of 2-bit values)
+    EXPECT_EQ(onehot.num, 2u);
+    EXPECT_EQ(onehot.len, 4u);
+}
+
+// --- Select ---
+TEST_F(MpcCommunicatorTest, Select) {
+    com->prepare_rand_sum(1, LAMBDA);
+    com->prepare_rand_bit(20);
+    com->prepare_rand_selvec(1, 2);  // len=2 for 4 elements
+    mpc_int ind = 2;  // select index 2
+    com->share(0, ind);
+    vectors<mpc_int> sel = com->select(4, ind);
+    EXPECT_EQ(sel.num, 1u);
+    EXPECT_EQ(sel.len, 4u);
+    com->clear_resource();
+}
+
+// --- Inner product ---
+TEST_F(MpcCommunicatorTest, InnerProd) {
+    const int len = 3;
+    const size_t sz = 2;
+    com->prepare_rand_double(sz);
+    std::vector<mpc_int> v1_data(len * sz), v2_data(len * sz);
+    std::vector<mpc_int*> v1(sz), v2(sz);
+    for (size_t b = 0; b < sz; ++b) {
+        v1[b] = &v1_data[b * len];
+        v2[b] = &v2_data[b * len];
+        for (int i = 0; i < len; ++i) {
+            v1_data[b * len + i] = static_cast<int>(i + 1);
+            v2_data[b * len + i] = static_cast<int>(i + 1);
+        }
+    }
+    com->share(0, v1_data.data(), v1_data.size());
+    com->share(1, v2_data.data(), v2_data.size());
+    std::vector<mpc_int> result = com->inner_prod(v1, v2, len, sz);
+    com->recon(result.data(), sz);
+    // 1*1 + 2*2 + 3*3 = 14
+    EXPECT_EQ(result[0], 14);
+    EXPECT_EQ(result[1], 14);
+    com->clear_resource();
+}
+
+// --- Peek ---
+TEST_F(MpcCommunicatorTest, Peek) {
+    mpc_int val = 999;
+    com->share(0, val);
+    mpc_int peeked = com->peek(val);
+    EXPECT_EQ(peeked, 999);
+}
+
+TEST_F(MpcCommunicatorTest, PeekArray) {
+    std::vector<mpc_int> vals = {10, 20, 30};
+    com->share(0, vals.data(), vals.size());
+    std::vector<mpc_int> peeked = com->peek(vals.data(), vals.size());
+    EXPECT_EQ(peeked.size(), 3u);
+    EXPECT_EQ(peeked[0], 10);
+    EXPECT_EQ(peeked[1], 20);
+    EXPECT_EQ(peeked[2], 30);
+}
+
+// --- Broadcast ---
+TEST_F(MpcCommunicatorTest, Broadcast) {
+    mpc_int val = com->me;
+    com->broadcast(val, 0);
+    EXPECT_EQ(val, 0);
+}
+
+TEST_F(MpcCommunicatorTest, BroadcastArray) {
+    std::vector<mpc_int> vals(4);
+    for (size_t i = 0; i < 4; ++i) vals[i] = static_cast<int>(i);
+    com->broadcast(vals.data(), vals.size(), 0);
+    for (size_t i = 0; i < 4; ++i) {
+        EXPECT_EQ(vals[i], static_cast<int>(i));
+    }
+}
+
+// --- recon_for ---
+TEST_F(MpcCommunicatorTest, ReconForSingle) {
+    mpc_int val = 42;
+    com->share(0, val);
+    int who = 1;
+    com->recon_for(who, val);
+    com->broadcast(val, who);
+    EXPECT_EQ(val, 42);
+}
+
+TEST_F(MpcCommunicatorTest, ReconForArray) {
+    const size_t sz = 4;
+    std::vector<mpc_int> vals(sz);
+    for (size_t i = 0; i < sz; ++i) vals[i] = static_cast<int>(i);
+    com->share(0, vals.data(), sz);
+    int who = 0;
+    com->recon_for(who, vals.data(), sz);
+    com->broadcast(vals.data(), sz, who);
+    for (size_t i = 0; i < sz; ++i) {
+        EXPECT_EQ(vals[i], static_cast<int>(i));
+    }
+}
+
+// --- to_additive / to_shamir with subset T ---
+TEST_F(MpcCommunicatorTest, ToAdditiveWithT) {
+    std::vector<int> T;
+    for (int i = 0; i <= com->thres + 1 && i < com->n; ++i) T.push_back(i);
+    if (T.size() <= static_cast<size_t>(com->thres + 1)) return;
+    const size_t sz = 2;
+    std::vector<mpc_int> vals(sz);
+    vals[0] = 11; vals[1] = 22;
+    com->share(0, vals.data(), sz);
+    com->to_additive(T, vals.data(), sz);
+    com->additive_recon(vals.data(), sz);
+    EXPECT_EQ(vals[0], 11);
+    EXPECT_EQ(vals[1], 22);
+}
+
+TEST_F(MpcCommunicatorTest, ToShamirWithT) {
+    // to_shamir(T) converts additive shares (among T) to Shamir
+    // Use to_additive(T) then to_shamir(T) to test the T-subset path
+    std::vector<int> T;
+    for (int i = 0; i <= com->thres + 1 && i < com->n; ++i) T.push_back(i);
+    if (T.size() <= static_cast<size_t>(com->thres + 1)) return;
+    const size_t sz = 2;
+    std::vector<mpc_int> vals(sz);
+    vals[0] = 33; vals[1] = 44;
+    com->share(0, vals.data(), sz);       // Shamir shares
+    com->to_additive(T, vals.data(), sz); // additive among T
+    com->to_shamir(T, vals.data(), sz);   // back to Shamir
+    com->recon(vals.data(), sz);
+    EXPECT_EQ(vals[0], 33);
+    EXPECT_EQ(vals[1], 44);
+}
+
+// --- prepare_rand(who) ---
+TEST_F(MpcCommunicatorTest, PrepareRandWho) {
+    int who = 0;
+    com->prepare_rand(who, 5);
+    std::vector<mpc_int> r(5);
+    com->fetch_rand(5, r.data());
+    com->clear_resource();
+}
+
+// --- clear_run_mani / clear_resource ---
+TEST_F(MpcCommunicatorTest, ClearResource) {
+    com->prepare_rand(5);
+    com->clear_resource();
+    // After clear, fetch would need to auto-prepare (if ALLOW_AUTO_FIX) or throw
+    // Just verify clear_resource executes without crash
+    com->prepare_rand(1);
+    mpc_int r = com->fetch_rand();
+    (void)r;
+}
+
+int main(int argc, char* argv[]) {
+    ::testing::InitGoogleTest(&argc, argv);
+    mpi::environment env(argc, argv);
+    mpi::communicator world;
+    g_env = &env;
+    g_world = &world;
+    int result = RUN_ALL_TESTS();
+    g_env = nullptr;
+    g_world = nullptr;
+    return result;
+}

@@ -1,0 +1,5 @@
+protocol,sz,len,offline_comm,online_comm,offline_round,online_round,offline_time_sec,online_time_sec,total_time_sec,wall_clock_sec,status
+my_shuffle_1_auto,16,128,1597440,524000,3,20,0.187225,0.47852,0.665745,0.189875,OK
+my_shuffle_2_auto,16,128,2580192,32768,8,6,0.386412,0.12471,0.511122,0.210625,OK
+keller_shuffle,16,128,5519360,1834000,8,70,0.607929,1.51239,2.12032,0.492692,OK
+rpm_shuffle,16,128,3769344,837632,22,32,0.792348,0.704656,1.497,0.375602,OK
