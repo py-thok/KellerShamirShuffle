@@ -124,6 +124,25 @@ if(GTest_FOUND)
         ENVIRONMENT "OMPI_ALLOW_RUN_AS_ROOT=1;OMPI_ALLOW_RUN_AS_ROOT_CONFIRM=1"
     )
 
+    # --- GTest for keller_based_shuffle ---
+    add_executable(test_keller_based_shuffle tests/test_keller_based_shuffle.cpp)
+    target_include_directories(test_keller_based_shuffle PRIVATE include ${Boost_INCLUDE_DIRS} ${MPI_INCLUDE_PATH})
+    target_link_libraries(test_keller_based_shuffle GTest::gtest ${MPI_LIBRARIES} ${Boost_LIBRARIES})
+    target_sources(test_keller_based_shuffle PRIVATE
+        src/secret_share.cpp
+        src/polynomial.cpp
+        src/field_int.cpp
+        src/random_dis.cpp
+        src/timer.cpp
+        src/mpc_log.cpp
+        src/math_gadget.cpp
+        src/Benes_network.cpp
+    )
+    add_test(NAME keller_based_shuffle_tests COMMAND mpiexec -n ${MPI_NUM_PARTIES} ${CMAKE_CURRENT_BINARY_DIR}/test_keller_based_shuffle)
+    set_tests_properties(keller_based_shuffle_tests PROPERTIES
+        ENVIRONMENT "OMPI_ALLOW_RUN_AS_ROOT=1;OMPI_ALLOW_RUN_AS_ROOT_CONFIRM=1"
+    )
+
     # --- GTest for rpm_shuffle ---
     add_executable(test_rpm_shuffle tests/test_rpm_shuffle.cpp)
     target_include_directories(test_rpm_shuffle PRIVATE include ${Boost_INCLUDE_DIRS} ${MPI_INCLUDE_PATH})

@@ -44,6 +44,7 @@ struct keller_perm_precomputed {
 template <typename mpc_int>
 struct keller_shuffle_handle {
 	std::vector<keller_perm_precomputed<mpc_int>> perm_precomputed;
+	std::vector<int> local_perm;
 
 	bool valid() const { return !perm_precomputed.empty(); }
 	int size() const { return static_cast<int>(perm_precomputed.size()); }
@@ -167,31 +168,29 @@ inline void clear_keller_shuffle_resources(mpc_comm<mpc_int>* com) {
 }
 
 /*
- * Instantiate keller shuffle resources from descriptor. Called from mpc_comm::prepare.
- * Uses Benes_network: route, decompose, task_decompose, desttask_to_permtask.
+ * Instantiate one Keller handle directly. The current party's local permutation is
+ * recorded in local_perm when it participates in the shuffle.
  */
 template <typename mpc_int>
-inline void instantiate_keller_shuffle_resources(mpc_comm<mpc_int>& com,
-	const keller_shuffle_descriptor& d) {
+inline keller_shuffle_handle<mpc_int> instantiate_keller_shuffle_handle(
+	mpc_comm<mpc_int>& com, int sz, int len,
+	const std::vector<int>& participants = {}) {
 	const int n = com.n;
-	const int sz = d.sz;
-	const int len = d.len > 0 ? d.len : 1;
+	(void)len;
 	const int batch_size = 1;  // Keller: fixed
-	const std::vector<int> participants =
-		keller_shuffle_detail::normalize_keller_participants(d.participants, n, com.thres);
-	auto& pool = keller_shuffle_detail::get_keller_pool<mpc_int>(&com);
-	auto key = std::make_pair(sz, len);
+	const std::vector<int> normalized_participants =
+		keller_shuffle_detail::normalize_keller_participants(participants, n, com.thres);
 
 	int logn = 0;
 	while ((1 << logn) < sz) ++logn;
 	if ((1 << logn) != sz) {
-		throw std::runtime_error("instantiate_keller_shuffle_resources: sz must be power of 2");
+		throw std::runtime_error("instantiate_keller_shuffle_handle: sz must be power of 2");
 	}
 
 	keller_shuffle_handle<mpc_int> h;
-	h.perm_precomputed.reserve(participants.size());
+	h.perm_precomputed.reserve(normalized_participants.size());
 	const auto& all_tasks = BenesNetwork::task_decompose(logn, batch_size);
-	std::vector<std::vector<BenesNetwork::permutation>> perm_tasks(participants.size());
+	std::vector<std::vector<BenesNetwork::permutation>> perm_tasks(normalized_participants.size());
 	std::vector<std::vector<int>> maps(all_tasks.size(), std::vector<int>(sz));
 	std::vector<int> batch_sizes(all_tasks.size(), 0);
 	for (size_t bat = 0; bat != all_tasks.size(); ++bat) {
@@ -204,10 +203,11 @@ inline void instantiate_keller_shuffle_resources(mpc_comm<mpc_int>& com,
 			}
 		}
 	}
-	for (size_t idx = 0; idx != participants.size(); ++idx) {
-		const int party = participants[idx];
+	for (size_t idx = 0; idx != normalized_participants.size(); ++idx) {
+		const int party = normalized_participants[idx];
 		std::vector<int> perm = keller_shuffle_detail::make_random_perm<mpc_int>(sz, com.eng);
 		if (com.me == party) {
+			h.local_perm = perm;
 			std::vector<int> dest(sz);
 			for (int j = 0; j != sz; ++j) dest[perm[j]] = j;
 			BenesNetwork::Benes_network bn = BenesNetwork::route(logn, dest);
@@ -230,9 +230,9 @@ inline void instantiate_keller_shuffle_resources(mpc_comm<mpc_int>& com,
 		const int batch_sz = batch_sizes[bat];
 		const size_t flat_sz = static_cast<size_t>(sz) * batch_sz;
 		std::vector<mpi::request> req;
-		std::vector<std::vector<std::vector<mpc_int>>> send_buffers(participants.size());
-		for (size_t idx = 0; idx != participants.size(); ++idx) {
-			const int dealer = participants[idx];
+		std::vector<std::vector<std::vector<mpc_int>>> send_buffers(normalized_participants.size());
+		for (size_t idx = 0; idx != normalized_participants.size(); ++idx) {
+			const int dealer = normalized_participants[idx];
 			vectors<mpc_int>& permat = h.perm_precomputed[idx].permat_batches[bat];
 			if (com.me == dealer) {
 				send_buffers[idx].assign(n, std::vector<mpc_int>(flat_sz));
@@ -263,7 +263,21 @@ inline void instantiate_keller_shuffle_resources(mpc_comm<mpc_int>& com,
 		mpi::wait_all(req.begin(), req.end());
 		com.runtime_mani->cnt_round += 1;
 	}
-	pool[key].push(std::move(h));
+	return h;
+}
+
+/*
+ * Instantiate keller shuffle resources from descriptor. Called from mpc_comm::prepare.
+ * Uses Benes_network: route, decompose, task_decompose, desttask_to_permtask.
+ */
+template <typename mpc_int>
+inline void instantiate_keller_shuffle_resources(mpc_comm<mpc_int>& com,
+	const keller_shuffle_descriptor& d) {
+	auto& pool = keller_shuffle_detail::get_keller_pool<mpc_int>(&com);
+	const int sz = d.sz;
+	const int len = d.len > 0 ? d.len : 1;
+	auto key = std::make_pair(sz, len);
+	pool[key].push(instantiate_keller_shuffle_handle(com, sz, len, d.participants));
 }
 
 

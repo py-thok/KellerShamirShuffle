@@ -11,7 +11,7 @@ TIME_LIMIT=3600
 FORCE=0
 
 OUTPUT_PROTOCOLS=("keller_shuffle" "keller_based_our_shuffle")
-BENCHMARK_PROTOCOLS=("my_shuffle" "my_shuffle")
+BENCHMARK_PROTOCOLS=("keller_shuffle" "keller_based_our_shuffle")
 PARTY_CASES=(3 6 9 12 15)
 SIZE_CASES=(1024 4096 16384 65536 262144)
 FIXED_LEN=1

@@ -1,11 +1,8 @@
 /**
- * Benchmark shuffle protocols: my_shuffle and rpm_shuffle.
- *
- * Outputs one CSV row to stdout:
- *   protocol,sz,len,offline_comm,online_comm,offline_round,online_round,
- *   offline_time_sec,online_time_sec,total_time_sec,wall_clock_sec,status
- *
- * Run: mpiexec -n 5 benchmark_shuffle --protocol <name> --sz <n> --len <m>
+ * Benchmark shuffle protocols:
+ * - keller_shuffle: serial Keller permutation baseline
+ * - keller_based_our_shuffle: Keller permutation + semi-honest linear-online shuffle
+ * - rpm_shuffle
  */
 
 #include <chrono>
@@ -25,6 +22,7 @@
 #include "random_dis.h"
 #include "mpc_communicator.h"
 #include "mpc_communicator.ipp"
+#include "keller_based_shuffle.h"
 #include "mpc_manifest.h"
 #include "my_shuffle.h"
 #include "rpm_shuffle.h"
@@ -35,6 +33,13 @@ using mpc_int = field_int_128;
 
 static constexpr double NET_TRANS_RATE = 1e8;
 static constexpr double NET_DELAY = 0.02;
+
+static std::vector<int> all_participants(int n) {
+    std::vector<int> participants;
+    participants.reserve(n);
+    for (int i = 0; i < n; ++i) participants.push_back(i);
+    return participants;
+}
 
 struct BenchmarkResult {
     std::string protocol;
@@ -105,6 +110,94 @@ static BenchmarkResult run_my_shuffle(mpc_comm<mpc_int>& com, int sz, int len,
     com.clear_run_mani();
     std::clock_t t2 = std::clock();
     my_shuffle(com, val, sz);
+    std::clock_t t3 = std::clock();
+
+    r.online_comm = com.runtime_mani->cnt_comm;
+    r.online_round = com.runtime_mani->cnt_round;
+    double online_cpu = (t3 - t2) / static_cast<double>(CLOCKS_PER_SEC);
+
+    r.offline_time_sec = offline_cpu + r.offline_comm / NET_TRANS_RATE + NET_DELAY * r.offline_round;
+    r.online_time_sec = online_cpu + r.online_comm / NET_TRANS_RATE + NET_DELAY * r.online_round;
+    return r;
+}
+
+static BenchmarkResult run_keller_shuffle(mpc_comm<mpc_int>& com, int sz, int len) {
+    BenchmarkResult r;
+    r.protocol = "keller_shuffle";
+    r.sz = sz;
+    r.len = len;
+
+    mpc_manifest<mpc_int> mani = {};
+    keller_shuffle(com, sz, &mani, len, all_participants(com.n));
+
+    com.clear_run_mani();
+    std::clock_t t0 = std::clock();
+    com.prepare(mani, false, false);
+    std::clock_t t1 = std::clock();
+
+    r.offline_comm = com.runtime_mani->cnt_comm;
+    r.offline_round = com.runtime_mani->cnt_round;
+    double offline_cpu = (t1 - t0) / static_cast<double>(CLOCKS_PER_SEC);
+
+    std::vector<mpc_int> plain(sz * len);
+    if (com.me == 0) {
+        for (int i = 0; i < sz * len; ++i) plain[i] = static_cast<int>(i + 1);
+    }
+    mpi::broadcast(com.world, plain.data(), sz * len, 0);
+
+    vectors<mpc_int> val(sz, len);
+    for (int i = 0; i < sz; ++i)
+        for (int j = 0; j < len; ++j)
+            val[i][j] = plain[i * len + j];
+    com.share(0, val.data(), sz * len);
+
+    com.clear_run_mani();
+    std::clock_t t2 = std::clock();
+    keller_shuffle(com, val, sz);
+    std::clock_t t3 = std::clock();
+
+    r.online_comm = com.runtime_mani->cnt_comm;
+    r.online_round = com.runtime_mani->cnt_round;
+    double online_cpu = (t3 - t2) / static_cast<double>(CLOCKS_PER_SEC);
+
+    r.offline_time_sec = offline_cpu + r.offline_comm / NET_TRANS_RATE + NET_DELAY * r.offline_round;
+    r.online_time_sec = online_cpu + r.online_comm / NET_TRANS_RATE + NET_DELAY * r.online_round;
+    return r;
+}
+
+static BenchmarkResult run_keller_based_our_shuffle(mpc_comm<mpc_int>& com, int sz, int len) {
+    BenchmarkResult r;
+    r.protocol = "keller_based_our_shuffle";
+    r.sz = sz;
+    r.len = len;
+
+    mpc_manifest<mpc_int> mani = {};
+    keller_based_our_shuffle(com, sz, &mani, len);
+
+    com.clear_run_mani();
+    std::clock_t t0 = std::clock();
+    com.prepare(mani, false, false);
+    std::clock_t t1 = std::clock();
+
+    r.offline_comm = com.runtime_mani->cnt_comm;
+    r.offline_round = com.runtime_mani->cnt_round;
+    double offline_cpu = (t1 - t0) / static_cast<double>(CLOCKS_PER_SEC);
+
+    std::vector<mpc_int> plain(sz * len);
+    if (com.me == 0) {
+        for (int i = 0; i < sz * len; ++i) plain[i] = static_cast<int>(i + 1);
+    }
+    mpi::broadcast(com.world, plain.data(), sz * len, 0);
+
+    vectors<mpc_int> val(sz, len);
+    for (int i = 0; i < sz; ++i)
+        for (int j = 0; j < len; ++j)
+            val[i][j] = plain[i * len + j];
+    com.share(0, val.data(), sz * len);
+
+    com.clear_run_mani();
+    std::clock_t t2 = std::clock();
+    keller_based_our_shuffle(com, val, sz);
     std::clock_t t3 = std::clock();
 
     r.online_comm = com.runtime_mani->cnt_comm;
@@ -194,7 +287,7 @@ int main(int argc, char* argv[]) {
     if (protocol.empty() || sz <= 0 || len <= 0) {
         if (world.rank() == 0) {
             std::cerr << "Usage: mpiexec -n 5 benchmark_shuffle --protocol <name> --sz <n> --len <m>\n"
-                      << "  Protocols: my_shuffle, keller_shuffle, keller_based_our_shuffle, rpm_shuffle\n";
+                      << "  Protocols: keller_shuffle, keller_based_our_shuffle, rpm_shuffle\n";
         }
         return 1;
     }
@@ -218,10 +311,12 @@ int main(int argc, char* argv[]) {
         auto wall_start = std::chrono::high_resolution_clock::now();
         com.clear_resource();
         com.clear_run_mani();
-        if (protocol == "my_shuffle"
-                || protocol == "keller_shuffle"
-                || protocol == "keller_based_our_shuffle") {
+        if (protocol == "my_shuffle") {
             r = run_my_shuffle(com, sz, len, protocol);
+        } else if (protocol == "keller_shuffle") {
+            r = run_keller_shuffle(com, sz, len);
+        } else if (protocol == "keller_based_our_shuffle") {
+            r = run_keller_based_our_shuffle(com, sz, len);
         } else if (protocol == "rpm_shuffle") {
             r = run_rpm_shuffle(com, sz, len);
         } else {

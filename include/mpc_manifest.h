@@ -29,6 +29,14 @@ struct keller_shuffle_descriptor {
 };
 
 /*
+ * Descriptor for the semi-honest linear-online shuffle built on Keller permutations.
+ */
+struct keller_based_shuffle_descriptor {
+	int sz;
+	int len = 1;
+};
+
+/*
  * Descriptor for RPM shuffle (q=16 iterations, sqrt(m) segment permutations + transpose).
  */
 struct rpm_shuffle_descriptor {
@@ -124,6 +132,9 @@ public:
 	/* Descriptors for Keller shuffle resources (batch_size=1). */
 	std::vector<keller_shuffle_descriptor> keller_shuffle_descriptors;
 
+	/* Descriptors for Keller-based semi-honest linear shuffle resources. */
+	std::vector<keller_based_shuffle_descriptor> keller_based_shuffle_descriptors;
+
 	/* Descriptors for RPM shuffle resources (q=16 iterations). */
 	std::vector<rpm_shuffle_descriptor> rpm_shuffle_descriptors;
 
@@ -170,6 +181,8 @@ void mpc_manifest<mpc_int>::parallel(const mpc_manifest& mani) {
 		perm_mat_descriptors.push_back(d);
 	for (const auto& d : mani.keller_shuffle_descriptors)
 		keller_shuffle_descriptors.push_back(d);
+	for (const auto& d : mani.keller_based_shuffle_descriptors)
+		keller_based_shuffle_descriptors.push_back(d);
 	for (const auto& d : mani.rpm_shuffle_descriptors)
 		rpm_shuffle_descriptors.push_back(d);
 }
@@ -191,6 +204,8 @@ void mpc_manifest<mpc_int>::sum_up(const mpc_manifest& mani) {
 		perm_mat_descriptors.push_back(d);
 	for (const auto& d : mani.keller_shuffle_descriptors)
 		keller_shuffle_descriptors.push_back(d);
+	for (const auto& d : mani.keller_based_shuffle_descriptors)
+		keller_based_shuffle_descriptors.push_back(d);
 	for (const auto& d : mani.rpm_shuffle_descriptors)
 		rpm_shuffle_descriptors.push_back(d);
 }
