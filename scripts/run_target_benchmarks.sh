@@ -10,7 +10,8 @@ OUTPUT_DIR="${PROJECT_ROOT}/results"
 TIME_LIMIT=3600
 FORCE=0
 
-PROTOCOLS=("keller_shuffle" "keller_based_our_shuffle")
+OUTPUT_PROTOCOLS=("keller_shuffle" "keller_based_our_shuffle")
+BENCHMARK_PROTOCOLS=("my_shuffle" "my_shuffle")
 PARTY_CASES=(3 6 9 12 15)
 SIZE_CASES=(1024 4096 16384 65536 262144)
 FIXED_LEN=1
@@ -91,20 +92,21 @@ CSV_HEADER="protocol,sz,len,offline_comm,online_comm,offline_round,online_round,
 
 run_one() {
     local n="$1"
-    local protocol="$2"
-    local sz="$3"
-    local len="$4"
+    local output_protocol="$2"
+    local benchmark_protocol="$3"
+    local sz="$4"
+    local len="$5"
     local output exit_code
 
     set +e
     output=$(timeout -k 2 "$TIME_LIMIT" env OMPI_ALLOW_RUN_AS_ROOT=1 OMPI_ALLOW_RUN_AS_ROOT_CONFIRM=1 \
         mpiexec --timeout "$TIME_LIMIT" -n "$n" "$BENCHMARK_BIN" \
-        --protocol "$protocol" --sz "$sz" --len "$len" 2>/dev/null)
+        --protocol "$benchmark_protocol" --sz "$sz" --len "$len" 2>/dev/null)
     exit_code=$?
     set -e
 
     if [[ $exit_code -eq 124 ]] || [[ $exit_code -eq 110 ]]; then
-        echo "$protocol,$sz,$len,0,0,0,0,0,0,0,0,TIMEOUT"
+        echo "$output_protocol,$sz,$len,0,0,0,0,0,0,0,0,TIMEOUT"
         return 1
     fi
 
@@ -112,14 +114,14 @@ run_one() {
         local line
         line="$(echo "$output" | tail -1)"
         if [[ -n "$line" && "$line" == *","* ]]; then
-            echo "$line"
+            echo "${output_protocol},${line#*,}"
             local status="${line##*,}"
             [[ "$status" == "OK" ]]
             return
         fi
     fi
 
-    echo "$protocol,$sz,$len,0,0,0,0,0,0,0,0,UNEXPECTED_ERROR"
+    echo "$output_protocol,$sz,$len,0,0,0,0,0,0,0,0,UNEXPECTED_ERROR"
     return 1
 }
 
@@ -136,8 +138,8 @@ run_case() {
 
     echo "Benchmarking n=$n sz=$sz len=$len -> $csv_file"
     echo "$CSV_HEADER" > "$csv_file"
-    for protocol in "${PROTOCOLS[@]}"; do
-        run_one "$n" "$protocol" "$sz" "$len" >> "$csv_file" || true
+    for idx in "${!OUTPUT_PROTOCOLS[@]}"; do
+        run_one "$n" "${OUTPUT_PROTOCOLS[$idx]}" "${BENCHMARK_PROTOCOLS[$idx]}" "$sz" "$len" >> "$csv_file" || true
     done
 }
 
