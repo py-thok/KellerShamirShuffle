@@ -1,8 +1,8 @@
 # ShamirShuffle
 
-This is the code for paper *SLIDE: Shuffle Shamir Secret Shares Uniformly with Linear Online Communication and Guaranteed Output Delivery*.
+This is the code for paper *Free Linear Online Phase for Secure Multiparty Shuffle*.
 
-The code implements Shamir secret sharing schemes with several shuffle protocols: `my_shuffle` and `rpm_shuffle`.
+The code implements Shamir secret sharing schemes with shuffle protocols built around Keller-style permutation backends.
 
 The protocols are implemented with semi-honest security for benchmarking efficiency. Please note that this code has not undergone a formal security audit and is intended for research and experimental purposes only.
 
@@ -47,25 +47,19 @@ Benchmarks compare shuffle protocols across different `sz` (number of rows) and 
 
 **Option A — Using the Make targets:**
 
-Two preset benchmark configurations are available:
+Two preset target-benchmark configurations are available:
 
 | Target | Description |
 |--------|-------------|
-| `make run_benchmarks_sz` | Vary **sz** = 256, 1024, 4096, 16384, 65536, 262144 with **len** = 1 |
-| `make run_benchmarks_len` | Vary **len** = 1, 2, 4, 8, …, 2048 with **sz** = 4096 |
+| `make run_benchmarks_n` | Vary **n** = 3, 6, 9, 12, 15 with **sz** = 4096 and **len** = 1 |
+| `make run_benchmarks_sz` | Vary **sz** = 1024, 4096, 16384, 65536, 262144 with **n** = 3 and **len** = 1 |
 
 ```bash
+make run_benchmarks_n     # scaling by number of parties
 make run_benchmarks_sz    # scaling by number of rows
-make run_benchmarks_len   # scaling by row length
 ```
 
 **Option B — Using the script directly:**
-
-```bash
-./scripts/run_benchmarks.sh --sz "4096,16384,65536" --len "1,16,256"
-```
-
-For the target comparison used in this project, run:
 
 ```bash
 ./scripts/run_target_benchmarks.sh --build-dir build
@@ -76,24 +70,20 @@ This compares:
 - `keller_shuffle`: Keller permutation protocol serially executed as the baseline
 - `keller_based_our_shuffle`: Keller permutation + the semi-honest linear scheme from `mine.pdf`
 
-**Required arguments:**
-- `--sz` — Comma-separated sizes (e.g. `"16,256,1024"`)
-- `--len` — Comma-separated row lengths (e.g. `"1,16"`)
-
 **Optional arguments:**
-- `--n-parties N` — Number of MPI parties (default: 5)
 - `--time-limit SEC` — Timeout per (sz, len) run (default: 600)
 - `--build-dir DIR` — Build directory (default: `build`)
+- `--party-cases LIST` — Override the `n` sweep
+- `--size-cases LIST` — Override the `sz` sweep
 - `--force` — Re-run even if result files already exist
 
 **Example:**
 
 ```bash
-./scripts/run_benchmarks.sh --sz "4096,16384" --len "1,16,64" --time-limit 1200
+./scripts/run_target_benchmarks.sh --build-dir build --only-size-sweep --size-cases "4096,16384" --time-limit 1200
 ```
 
-Results from `run_benchmarks.sh` are written to `build/results/` as `sz{SZ}_len{LEN}.csv`, one file per (sz, len) combination.
-Existing target benchmark results are stored in the repository root under `results/`, typically named `n{N}_sz{SZ}_len{LEN}.csv`.
+Results from `run_target_benchmarks.sh` are written under `results/`, typically named `n{N}_sz{SZ}_len{LEN}.csv`.
 
 ### Interpret results
 
@@ -115,9 +105,7 @@ mpiexec -n 5 ./benchmark_shuffle --protocol keller_shuffle --sz 4096 --len 1
 mpiexec -n 5 ./benchmark_shuffle --protocol keller_based_our_shuffle --sz 4096 --len 1
 ```
 
-Protocols commonly used for benchmarking: `keller_shuffle`, `keller_based_our_shuffle`, `rpm_shuffle`.
-
-**Note:** `rpm_shuffle` requires `sz` to be a perfect square whose square root is a power of 2 (e.g., 4, 16, 64).
+Protocols commonly used for benchmarking: `keller_shuffle`, `keller_based_our_shuffle`.
 
 ---
 

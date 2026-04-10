@@ -26,7 +26,7 @@ FORCE=0
 SZ_LIST=()
 LEN_LIST=()
 
-PROTOCOLS=(my_shuffle rpm_shuffle)
+PROTOCOLS=(my_shuffle)
 
 while [[ $# -gt 0 ]]; do
     case $1 in
@@ -156,19 +156,6 @@ for sz in "${SZ_LIST[@]}"; do
         echo "Benchmarking sz=$sz len=$len -> $CSV_FILE"
         echo "$CSV_HEADER" > "$CSV_FILE"
         for protocol in "${PROTOCOLS[@]}"; do
-            # rpm_shuffle requires sz to be perfect square with sqrt(sz) power of 2 (e.g. 4, 16, 64)
-            if [[ "$protocol" == "rpm_shuffle" ]]; then
-                if ! python3 -c "
-import math, sys
-sz = $sz
-s = int(math.sqrt(sz))
-valid = (s * s == sz and s > 0 and (s & (s - 1)) == 0)
-sys.exit(0 if valid else 1)
-" 2>/dev/null; then
-                    echo "$protocol,$sz,$len,0,0,0,0,0,0,0,0,SKIP:sz_not_perfect_square" >> "$CSV_FILE"
-                    continue
-                fi
-            fi
             if has_strictly_smaller_failure "$protocol" "$sz" "$len"; then
                 echo "$protocol,$sz,$len,0,0,0,0,0,0,0,0,EXPECTING_TIMEOUT" >> "$CSV_FILE"
                 continue

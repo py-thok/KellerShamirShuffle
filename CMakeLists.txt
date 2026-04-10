@@ -143,25 +143,6 @@ if(GTest_FOUND)
         ENVIRONMENT "OMPI_ALLOW_RUN_AS_ROOT=1;OMPI_ALLOW_RUN_AS_ROOT_CONFIRM=1"
     )
 
-    # --- GTest for rpm_shuffle ---
-    add_executable(test_rpm_shuffle tests/test_rpm_shuffle.cpp)
-    target_include_directories(test_rpm_shuffle PRIVATE include ${Boost_INCLUDE_DIRS} ${MPI_INCLUDE_PATH})
-    target_link_libraries(test_rpm_shuffle GTest::gtest ${MPI_LIBRARIES} ${Boost_LIBRARIES})
-    target_sources(test_rpm_shuffle PRIVATE
-        src/secret_share.cpp
-        src/polynomial.cpp
-        src/field_int.cpp
-        src/random_dis.cpp
-        src/timer.cpp
-        src/mpc_log.cpp
-        src/math_gadget.cpp
-        src/Benes_network.cpp
-    )
-    add_test(NAME rpm_shuffle_tests COMMAND mpiexec -n ${MPI_NUM_PARTIES} ${CMAKE_CURRENT_BINARY_DIR}/test_rpm_shuffle)
-    set_tests_properties(rpm_shuffle_tests PROPERTIES
-        ENVIRONMENT "OMPI_ALLOW_RUN_AS_ROOT=1;OMPI_ALLOW_RUN_AS_ROOT_CONFIRM=1"
-    )
-
     # --- GTest for rand resource waste ---
     add_executable(test_rand_waste tests/test_rand_waste.cpp)
     target_include_directories(test_rand_waste PRIVATE include ${Boost_INCLUDE_DIRS} ${MPI_INCLUDE_PATH})
@@ -206,35 +187,37 @@ target_sources(benchmark_shuffle PRIVATE
 )
 set_target_properties(benchmark_shuffle PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR})
 
-# Benchmark settings. Run the script directly for custom parameters: scripts/run_benchmarks.sh --sz "..." --len "..."
+# Benchmark settings for scripts/run_target_benchmarks.sh
 set(BENCHMARK_TIME_LIMIT "3600" CACHE STRING "Time limit for benchmarks (seconds)" FORCE)
 
-# Benchmark 1: vary sz (256, 1024, 4096, ..., 262144), len=1
-set(BENCHMARK_SZ_LIST "256,1024,4096,16384,65536,262144" CACHE STRING "sz values for run_benchmarks_sz" FORCE)
-add_custom_target(run_benchmarks_sz
-    COMMAND bash ${CMAKE_SOURCE_DIR}/scripts/run_benchmarks.sh
-        --sz "${BENCHMARK_SZ_LIST}"
+# Benchmark 1: vary number of parties, fix sz=4096 and len=1
+set(BENCHMARK_PARTY_LIST "3,6,9,12,15" CACHE STRING "n values for run_benchmarks_n" FORCE)
+add_custom_target(run_benchmarks_n
+    COMMAND bash ${CMAKE_SOURCE_DIR}/scripts/run_target_benchmarks.sh
+        --only-party-sweep
+        --party-cases "${BENCHMARK_PARTY_LIST}"
+        --fixed-size "4096"
         --len "1"
         --time-limit "${BENCHMARK_TIME_LIMIT}"
-        --n-parties ${MPI_NUM_PARTIES}
         --build-dir ${CMAKE_BINARY_DIR}
     DEPENDS benchmark_shuffle
     WORKING_DIRECTORY ${CMAKE_BINARY_DIR}
-    COMMENT "Running benchmarks: vary sz (256..262144), len=1"
+    COMMENT "Running target benchmarks: vary n (3,6,9,12,15), sz=4096, len=1"
 )
 
-# Benchmark 2: vary len (1, 2, 4, 8, ..., 2048), sz=4096
-set(BENCHMARK_LEN_LIST "1,2,4,8,16,32,64,128,256,512,1024,2048" CACHE STRING "len values for run_benchmarks_len" FORCE)
-add_custom_target(run_benchmarks_len
-    COMMAND bash ${CMAKE_SOURCE_DIR}/scripts/run_benchmarks.sh
-        --sz "4096"
-        --len "${BENCHMARK_LEN_LIST}"
+# Benchmark 2: vary sz, fix n=3 and len=1
+set(BENCHMARK_SZ_LIST "1024,4096,16384,65536,262144" CACHE STRING "sz values for run_benchmarks_sz" FORCE)
+add_custom_target(run_benchmarks_sz
+    COMMAND bash ${CMAKE_SOURCE_DIR}/scripts/run_target_benchmarks.sh
+        --only-size-sweep
+        --size-cases "${BENCHMARK_SZ_LIST}"
+        --fixed-parties "3"
+        --len "1"
         --time-limit "${BENCHMARK_TIME_LIMIT}"
-        --n-parties ${MPI_NUM_PARTIES}
         --build-dir ${CMAKE_BINARY_DIR}
     DEPENDS benchmark_shuffle
     WORKING_DIRECTORY ${CMAKE_BINARY_DIR}
-    COMMENT "Running benchmarks: vary len (1..2048), sz=4096"
+    COMMENT "Running target benchmarks: vary sz (1024..262144), n=3, len=1"
 )
 
 add_custom_target(clean_benchmarks

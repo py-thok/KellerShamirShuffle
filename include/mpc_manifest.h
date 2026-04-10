@@ -37,14 +37,6 @@ struct keller_based_shuffle_descriptor {
 };
 
 /*
- * Descriptor for RPM shuffle (q=16 iterations, sqrt(m) segment permutations + transpose).
- */
-struct rpm_shuffle_descriptor {
-	int sz;
-	int len = 1;  // vector length for cnt_rand_double (online reduce)
-};
-
-/*
 * The list of all MPC resources.
 * When MPC protocol is run with parameter manifest != nullptr,
 *	it computes all resources required without actually executing.
@@ -135,9 +127,6 @@ public:
 	/* Descriptors for Keller-based semi-honest linear shuffle resources. */
 	std::vector<keller_based_shuffle_descriptor> keller_based_shuffle_descriptors;
 
-	/* Descriptors for RPM shuffle resources (q=16 iterations). */
-	std::vector<rpm_shuffle_descriptor> rpm_shuffle_descriptors;
-
 	/*
 	* (Over-)Estimated actually memory consumption used by buffer.
 	* (which should be dominating, dispite the one used by rand_xxx)
@@ -183,8 +172,6 @@ void mpc_manifest<mpc_int>::parallel(const mpc_manifest& mani) {
 		keller_shuffle_descriptors.push_back(d);
 	for (const auto& d : mani.keller_based_shuffle_descriptors)
 		keller_based_shuffle_descriptors.push_back(d);
-	for (const auto& d : mani.rpm_shuffle_descriptors)
-		rpm_shuffle_descriptors.push_back(d);
 }
 
 template <typename mpc_int>
@@ -206,8 +193,6 @@ void mpc_manifest<mpc_int>::sum_up(const mpc_manifest& mani) {
 		keller_shuffle_descriptors.push_back(d);
 	for (const auto& d : mani.keller_based_shuffle_descriptors)
 		keller_based_shuffle_descriptors.push_back(d);
-	for (const auto& d : mani.rpm_shuffle_descriptors)
-		rpm_shuffle_descriptors.push_back(d);
 }
 
 template <typename mpc_int>

@@ -8,9 +8,6 @@
  *
  * my_shuffle: cnt_rand_double = n * num_batches * sz * len
  *
- * rpm_shuffle: cnt_rand_double = RPM_Q*(2n-1)*s^3 + RPM_Q*s^2*len,
- *   cnt_rand = RPM_Q*2*n*s^2
- *
  * Run with: mpiexec -n 5 test_rand_waste
  */
 
@@ -28,7 +25,6 @@
 #include "mpc_communicator.ipp"
 #include "mpc_manifest.h"
 #include "my_shuffle.h"
-#include "rpm_shuffle.h"
 
 namespace mpi = boost::mpi;
 
@@ -44,12 +40,6 @@ static const std::vector<std::pair<int, int>> SZ_LEN_COMBOS = {
     {8, 1}, {8, 2}, {8, 16},
     {16, 1}, {16, 2}, {16, 16},
     {32, 1}, {32, 2}, {32, 16},
-    {64, 1}, {64, 2}, {64, 16},
-};
-
-static const std::vector<std::pair<int, int>> RPM_SZ_LEN_COMBOS = {
-    {4, 1}, {4, 2}, {4, 16},
-    {16, 1}, {16, 2}, {16, 16},
     {64, 1}, {64, 2}, {64, 16},
 };
 
@@ -121,30 +111,6 @@ TEST_F(RandWasteTest, MyShuffle) {
                         val[i][j] = plain[i * len + j];
                 com->share(0, val.data(), sz * len);
                 my_shuffle(*com, val, sz);
-                com->recon(val.data(), sz * len);
-            });
-    }
-}
-
-TEST_F(RandWasteTest, RpmShuffle) {
-    for (const auto& [sz, len] : RPM_SZ_LEN_COMBOS) {
-        std::vector<mpc_int> plain(sz * len);
-        if (com->me == 0) {
-            for (int i = 0; i < sz * len; ++i) plain[i] = static_cast<int>(i + 1);
-        }
-        mpi::broadcast(com->world, plain.data(), sz * len, 0);
-
-        run_and_check_waste("rpm_shuffle", sz, len,
-            [&](mpc_manifest<mpc_int>& mani) {
-                rpm_shuffle(*com, sz, &mani, len);
-            },
-            [&]() {
-                vectors<mpc_int> val(sz, len);
-                for (int i = 0; i < sz; ++i)
-                    for (int j = 0; j < len; ++j)
-                        val[i][j] = plain[i * len + j];
-                com->share(0, val.data(), sz * len);
-                rpm_shuffle(*com, val, sz);
                 com->recon(val.data(), sz * len);
             });
     }

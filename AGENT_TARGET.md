@@ -33,10 +33,6 @@
   - 在线阶段：`z_1` 打开给 `P1`，之后各方顺着链本地 permute 并转发，最后广播并重新加上 `pi_n(r_n)`。
 - `include/keller_shuffle.h`
   - 也是 Benes-based precompute + online apply，但固定 `batch_size = 1`，结构上更接近“稳定、可验证的初始化路径”。
-- `include/rpm_shuffle.h`
-  - 已有 `verify_perm_mat_mpc`，说明仓库里已经存在“验证 permutation matrix 结构”的原型思路。
-  - 但它依赖的 `mul / recon` 自身仍是 semi-honest，所以不能直接把项目升级成 malicious secure。
-
 ### 3. `my_shuffle_1` 的依赖面
 
 `my_shuffle_1` 不只是一个头文件，当前还连着下面这些入口：
@@ -147,7 +143,7 @@
 
 建议：
 
-1. 把 `rpm_shuffle.h` 中的 `verify_perm_mat_mpc` 提炼到公共 helper。
+1. 提炼一个公共的 permutation matrix verification helper。
 2. 让 Keller 初始化路径对所有 secret-shared permutation matrices 执行结构验证：
    - boolean check
    - row sum = 1
