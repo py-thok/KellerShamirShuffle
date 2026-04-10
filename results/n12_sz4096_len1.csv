@@ -1,0 +1,3 @@
+protocol,sz,len,offline_comm,online_comm,offline_round,online_round,offline_time_sec,online_time_sec,total_time_sec,wall_clock_sec,status
+keller_shuffle,4096,1,232132736,31640640,24,552,50.1421,13.6917,63.8338,49.7712,OK
+keller_based_our_shuffle,4096,1,268426432,65536,587,13,64.7935,0.296457,65.0899,50.4716,OK
