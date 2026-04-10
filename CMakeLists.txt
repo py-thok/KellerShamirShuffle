@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.0.0)
-project(SLIDE LANGUAGES CXX)
+project(ShamirShuffle LANGUAGES CXX)
 include(CTest)
 enable_testing()
 
@@ -9,9 +9,9 @@ set(CMAKE_CXX_STANDARD 20)
 
 
 include_directories(include)
-add_executable(SLIDE "src/main.cpp")
+add_executable(ShamirShuffle "src/main.cpp")
 file(GLOB SRC_FILES "${CMAKE_CURRENT_SOURCE_DIR}/src/*.cpp")
-target_sources(SLIDE PRIVATE ${SRC_FILES})
+target_sources(ShamirShuffle PRIVATE ${SRC_FILES})
 
 set(CMAKE_BUILD_TYPE Release)
 set(CMAKE_CXX_FLAGS_RELEASE "-Ofast")
@@ -19,8 +19,8 @@ set(CMAKE_CXX_FLAGS_RELEASE "-Ofast")
 # BOOST
 find_package(Boost REQUIRED COMPONENTS mpi serialization)
 if(Boost_FOUND)
-    target_include_directories(SLIDE PRIVATE ${Boost_INCLUDE_DIRS})
-    target_link_libraries(SLIDE ${Boost_LIBRARIES})
+    target_include_directories(ShamirShuffle PRIVATE ${Boost_INCLUDE_DIRS})
+    target_link_libraries(ShamirShuffle ${Boost_LIBRARIES})
 endif()
 
 # MPI
@@ -32,7 +32,7 @@ else (MPI_FOUND)
 endif (MPI_FOUND)
 
 link_directories(/usr/lib/x86_64-linux-gnu/openmpi/lib/)
-target_link_libraries(SLIDE ${MPI_LIBRARIES})
+target_link_libraries(ShamirShuffle ${MPI_LIBRARIES})
 
 set(CPACK_PROJECT_NAME ${PROJECT_NAME})
 set(CPACK_PROJECT_VERSION ${PROJECT_VERSION})
@@ -40,28 +40,28 @@ set(CPACK_PROJECT_VERSION ${PROJECT_VERSION})
 # Number of MPI parties (used by run, example, tests, benchmarks)
 set(MPI_NUM_PARTIES "5" CACHE STRING "Number of MPI parties")
 
-#target_compile_features(SLIDE PUBLIC cxx_std_20)
+#target_compile_features(ShamirShuffle PUBLIC cxx_std_20)
 
 include(CPack)
 
 add_custom_target(run
-    COMMAND mpiexec -n ${MPI_NUM_PARTIES} SLIDE
-    DEPENDS SLIDE
+    COMMAND mpiexec -n ${MPI_NUM_PARTIES} ShamirShuffle
+    DEPENDS ShamirShuffle
 )
 
 # --- Example target ---
-add_executable(SLIDE_example ${SRC_FILES})
-target_include_directories(SLIDE_example PRIVATE include)
-target_link_libraries(SLIDE_example ${MPI_LIBRARIES})
-target_link_libraries(SLIDE_example ${Boost_LIBRARIES})
-target_compile_definitions(SLIDE_example PRIVATE RUN_EXAMPLE)
-set_target_properties(SLIDE_example PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR})
+add_executable(ShamirShuffle_example ${SRC_FILES})
+target_include_directories(ShamirShuffle_example PRIVATE include)
+target_link_libraries(ShamirShuffle_example ${MPI_LIBRARIES})
+target_link_libraries(ShamirShuffle_example ${Boost_LIBRARIES})
+target_compile_definitions(ShamirShuffle_example PRIVATE RUN_EXAMPLE)
+set_target_properties(ShamirShuffle_example PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR})
 
 # --- "make example" will build and run it ---
 add_custom_target(example
-    COMMAND mpiexec -n ${MPI_NUM_PARTIES} SLIDE_example
-    DEPENDS SLIDE_example
-    COMMENT "Running SLIDE with RUN_EXAMPLE defined"
+    COMMAND mpiexec -n ${MPI_NUM_PARTIES} ShamirShuffle_example
+    DEPENDS ShamirShuffle_example
+    COMMENT "Running ShamirShuffle with RUN_EXAMPLE defined"
 )
 
 # --- GTest for mpc_communicator primitives ---
