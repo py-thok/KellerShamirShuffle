@@ -17,6 +17,8 @@ SIZE_CASES=(1024 4096 16384 65536 262144)
 FIXED_LEN=1
 FIXED_SIZE=4096
 FIXED_PARTIES=3
+RUN_PARTY_SWEEP=1
+RUN_SIZE_SWEEP=1
 
 usage() {
     cat <<EOF
@@ -34,6 +36,13 @@ Options:
   --build-dir DIR     Path containing benchmark_shuffle
   --output-dir DIR    Directory for CSV results (default: PROJECT_ROOT/results)
   --time-limit SEC    Timeout per benchmark process (default: 3600)
+  --party-cases LIST  Override party sweep list, comma-separated
+  --size-cases LIST   Override size sweep list, comma-separated
+  --fixed-size SZ     Override fixed size for party sweep (default: 4096)
+  --fixed-parties N   Override fixed party count for size sweep (default: 3)
+  --len L             Override len for both sweeps (default: 1)
+  --only-party-sweep  Run only the party-count sweep
+  --only-size-sweep   Run only the size sweep
   --force             Overwrite existing CSV files
   --help              Show this message
 EOF
@@ -52,6 +61,36 @@ while [[ $# -gt 0 ]]; do
         --time-limit)
             TIME_LIMIT="${2:-}"
             shift 2
+            ;;
+        --party-cases)
+            IFS=',;' read -ra PARTY_CASES <<< "${2:-}"
+            shift 2
+            ;;
+        --size-cases)
+            IFS=',;' read -ra SIZE_CASES <<< "${2:-}"
+            shift 2
+            ;;
+        --fixed-size)
+            FIXED_SIZE="${2:-}"
+            shift 2
+            ;;
+        --fixed-parties)
+            FIXED_PARTIES="${2:-}"
+            shift 2
+            ;;
+        --len)
+            FIXED_LEN="${2:-}"
+            shift 2
+            ;;
+        --only-party-sweep)
+            RUN_PARTY_SWEEP=1
+            RUN_SIZE_SWEEP=0
+            shift
+            ;;
+        --only-size-sweep)
+            RUN_PARTY_SWEEP=0
+            RUN_SIZE_SWEEP=1
+            shift
             ;;
         --force)
             FORCE=1
@@ -143,12 +182,16 @@ run_case() {
     done
 }
 
-for n in "${PARTY_CASES[@]}"; do
-    run_case "$n" "$FIXED_SIZE" "$FIXED_LEN"
-done
+if [[ $RUN_PARTY_SWEEP -eq 1 ]]; then
+    for n in "${PARTY_CASES[@]}"; do
+        run_case "$n" "$FIXED_SIZE" "$FIXED_LEN"
+    done
+fi
 
-for sz in "${SIZE_CASES[@]}"; do
-    run_case "$FIXED_PARTIES" "$sz" "$FIXED_LEN"
-done
+if [[ $RUN_SIZE_SWEEP -eq 1 ]]; then
+    for sz in "${SIZE_CASES[@]}"; do
+        run_case "$FIXED_PARTIES" "$sz" "$FIXED_LEN"
+    done
+fi
 
 echo "Done. Results in $OUTPUT_DIR"
