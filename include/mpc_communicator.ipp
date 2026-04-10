@@ -10,6 +10,17 @@
 
 #include "math_gadget.h"
 
+namespace mpc_comm_detail {
+	inline std::vector<int> cyclic_share_ids(int start, int count, int n) {
+		std::vector<int> who;
+		who.reserve(count);
+		for (int i = 0; i != count; ++i) {
+			who.push_back(((start + i) % n) + 1);
+		}
+		return who;
+	}
+}
+
 template<typename mpc_int>
 mpc_comm<mpc_int>::mpc_comm(mpi::environment& _env, mpi::communicator& _world)
 	: env(_env), world(_world), buf(_world.size()), who_com(0),
@@ -202,15 +213,16 @@ void mpc_comm<mpc_int>::recon(mpc_int val[], size_t sz, mpc_manifest<mpc_int>* m
 			recv(fr, 0, buf[fr].data() + begin, end - begin, mani);
 		}
 		if (!mani) {
-			secret_shares<mpc_int> sh(n);
-			for (size_t i(begin); i != end && !mani; ++i) {
-				for (int j(0); j <= thres; ++j) {
-					int fr(me + j);
-					if (fr >= n) fr -= n;
-					sh.new_share(fr + 1, buf[fr][i]);
-				}
-				val[i] = sss.reconstruct(me + 1, sh);
+			const std::vector<int> share_ids =
+				mpc_comm_detail::cyclic_share_ids(me, thres + 1, n);
+			std::vector<mpc_int*> shares;
+			shares.reserve(thres + 1);
+			for (int j = 0; j <= thres; ++j) {
+				int fr = me + j;
+				if (fr >= n) fr -= n;
+				shares.push_back(buf[fr].data() + begin);
 			}
+			sss.reconstruct(share_ids, shares, val + begin, static_cast<int>(end - begin));
 		}
 	}
 	mpi::wait_all(req.begin(), req.end());
@@ -231,20 +243,25 @@ inline void mpc_comm<mpc_int>::recon(int who, mpc_int val[], size_t sz, mpc_mani
 		runtime_mani->cnt_round += 2;
 	}// mani == nullptr
 	if (who == me) {
-		secret_shares<mpc_int> sh(n);
 		for (int i(1); i <= thres; ++i) {
 			int fr(me + i);
 			if (fr >= n) fr -= n;
 			recv(fr, 0, buf[fr].data(), sz, mani);
 		}
 		for (size_t batch(0); batch != sz && !mani; ++batch) {
-			sh.new_share(me + 1, val[batch]);
-			for (int i(1); i <= thres; ++i) {
-				int fr(me + i);
+			buf[me][batch] = val[batch];
+		}
+		if (!mani) {
+			const std::vector<int> share_ids =
+				mpc_comm_detail::cyclic_share_ids(me, thres + 1, n);
+			std::vector<mpc_int*> shares;
+			shares.reserve(thres + 1);
+			for (int i = 0; i <= thres; ++i) {
+				int fr = me + i;
 				if (fr >= n) fr -= n;
-				sh.new_share(fr + 1, buf[fr][batch]);
+				shares.push_back(buf[fr].data());
 			}
-			val[batch] = sss.reconstruct(me + 1, sh);
+			sss.reconstruct(share_ids, shares, val, static_cast<int>(sz));
 		}
 	} else {
 		if (SHOULD_SEND(n, me, who, thres)) {
@@ -305,10 +322,11 @@ inline void mpc_comm<mpc_int>::recon(const std::vector<int>& who, mpc_int val[],
 		}
 		if (!mani) {
 			std::vector<mpc_int*> sh;
+			sh.reserve(who.size());
 			for (int i(0); i != who.size(); ++i) {
 				sh.push_back(&buf[who[i]][begin]);
 			}
-			sss.reconstruct(sss_who, sh, &val[begin], end - begin);
+			sss.reconstruct(sss_who, sh, &val[begin], static_cast<int>(end - begin));
 		}
 	}
 	mpi::wait_all(req.begin(), req.end());
@@ -384,15 +402,16 @@ void mpc_comm<mpc_int>::recon2(mpc_int val[], size_t sz, mpc_manifest<mpc_int>* 
 			recv(fr, 0, &buf[fr][begin], end - begin, mani);
 		}
 		if (!mani) {
-			secret_shares<mpc_int> sh(n);
-			for (int i(begin); i != end; ++i) {
-				for (int j(0); j <= mul_thres; ++j) {
-					int fr(me + j);
-					if (fr >= n) fr -= n;
-					sh.new_share(fr + 1, buf[fr][i]);
-				}
-				val[i] = sss2.reconstruct(me + 1, sh);
+			const std::vector<int> share_ids =
+				mpc_comm_detail::cyclic_share_ids(me, mul_thres + 1, n);
+			std::vector<mpc_int*> shares;
+			shares.reserve(mul_thres + 1);
+			for (int j = 0; j <= mul_thres; ++j) {
+				int fr = me + j;
+				if (fr >= n) fr -= n;
+				shares.push_back(buf[fr].data() + begin);
 			}
+			sss2.reconstruct(share_ids, shares, val + begin, static_cast<int>(end - begin));
 		}
 	}
 	mpi::wait_all(req.begin(), req.end());
@@ -459,15 +478,16 @@ inline void mpc_comm<mpc_int>::recon_for(int who, mpc_int val[], size_t sz, mpc_
 			else memcpy(buf[me].data(), val, sz * sizeof(mpc_int));
 		}
 		if (!mani) {
-			secret_shares<mpc_int> sh(n);
-			for (int i(0); i != sz; ++i) {
-				for (int j(0); j <= thres; ++j) {
-					int fr(me + j);
-					if (fr >= n) fr -= n;
-					sh.new_share(fr + 1, buf[fr][i]);
-				}
-				val[i] = sss.reconstruct(me + 1, sh);
+			const std::vector<int> share_ids =
+				mpc_comm_detail::cyclic_share_ids(me, thres + 1, n);
+			std::vector<mpc_int*> shares;
+			shares.reserve(thres + 1);
+			for (int j = 0; j <= thres; ++j) {
+				int fr = me + j;
+				if (fr >= n) fr -= n;
+				shares.push_back(buf[fr].data());
 			}
+			sss.reconstruct(share_ids, shares, val, static_cast<int>(sz));
 		}
 	}
 }
@@ -864,19 +884,20 @@ void mpc_comm<mpc_int>::mul(const mpc_int v1[], const mpc_int v2[], mpc_int res[
 			}
 		} else {
 			size_t begin(0), end(sz);
-			secret_shares<mpc_int> sh(n);
 			for (size_t i(begin); i != end && !mani; ++i) {
 				buf[0][i] = v1[i] * v2[i] + pdou[i << 1 | 1];
 			}
 			for (int i(1); i <= mul_thres; ++i) {
 				recv(i, 0, buf[i].data() + begin, end - begin, mani);
 			}
-			for (size_t i(begin); i != end && !mani; ++i) {
-				for (int fr(0); fr <= mul_thres; ++fr) {
-					sh.new_share(fr + 1, buf[fr][i]);
-				}
-				res[i] = sss2.reconstruct(1, sh);
+			const std::vector<int> share_ids =
+				mpc_comm_detail::cyclic_share_ids(0, mul_thres + 1, n);
+			std::vector<mpc_int*> shares;
+			shares.reserve(mul_thres + 1);
+			for (int fr = 0; fr <= mul_thres; ++fr) {
+				shares.push_back(buf[fr].data() + begin);
 			}
+			sss2.reconstruct(share_ids, shares, res + begin, static_cast<int>(end - begin));
 		}
 		mpi::wait_all(req.begin(), req.end());
 		broadcast(&res[0], sz, 0, mani);
@@ -906,18 +927,20 @@ void mpc_comm<mpc_int>::mul(const mpc_int v1[], const mpc_int v2[], mpc_int res[
 	}
 	{
 		size_t begin(me * seglen), end(me == n - 1 ? sz : begin + seglen);
-		secret_shares<mpc_int> sh(n);
 		for (int i(1); i <= mul_thres; ++i) {
 			int fr((me + i) % n);
 			recv(fr, 0, buf[fr].data() + begin, end - begin, mani);
 		}
-		for (size_t i(begin); i != end && !mani; ++i) {
-			int fr(me);
-			for (int _(0); _ <= mul_thres; ++_) {
-				sh.new_share(fr + 1, buf[fr][i]);
-				if (++fr == n) fr = 0;
+		if (!mani) {
+			const std::vector<int> share_ids =
+				mpc_comm_detail::cyclic_share_ids(me, mul_thres + 1, n);
+			std::vector<mpc_int*> shares;
+			shares.reserve(mul_thres + 1);
+			for (int off = 0; off <= mul_thres; ++off) {
+				int fr = (me + off) % n;
+				shares.push_back(buf[fr].data() + begin);
 			}
-			res[i] = sss2.reconstruct(me + 1, sh);
+			sss2.reconstruct(share_ids, shares, res + begin, static_cast<int>(end - begin));
 		}
 	}
 	mpi::wait_all(req.begin(), req.end());
@@ -1344,17 +1367,23 @@ void mpc_comm<mpc_int>::prepare_rand_bit(size_t sz, mpc_manifest<mpc_int>* mani)
 			if (fr >= n) fr -= n;
 			recv(fr, 0, buf[fr].data() + begin, end - begin);
 		}
-		secret_shares<mpc_int> sh(n);
-		for (int i(begin); i != end && !mani; ++i) {
-			int fr(me);
-			for (int j(0); j <= mul_thres; ++j) {
-				sh.new_share(fr + 1, buf[fr][i]);
-				if (++fr >= n) fr -= n;
+		if (!mani) {
+			std::vector<mpc_int> opened(end - begin);
+			const std::vector<int> share_ids =
+				mpc_comm_detail::cyclic_share_ids(me, mul_thres + 1, n);
+			std::vector<mpc_int*> shares;
+			shares.reserve(mul_thres + 1);
+			for (int j = 0; j <= mul_thres; ++j) {
+				int fr = me + j;
+				if (fr >= n) fr -= n;
+				shares.push_back(buf[fr].data() + begin);
 			}
-			mpc_int t = sss2.reconstruct(me + 1, sh);
-			if (t.nonzero())
-				t = t.sqrt().inverse();
-			pout[i] = t;
+			sss2.reconstruct(share_ids, shares, opened.data(), static_cast<int>(end - begin));
+			for (size_t off = 0; off != end - begin; ++off) {
+				mpc_int t = opened[off];
+				if (t.nonzero()) t = t.sqrt().inverse();
+				pout[begin + off] = t;
+			}
 		}
 	}
 	mpi::wait_all(req.begin(), req.end());

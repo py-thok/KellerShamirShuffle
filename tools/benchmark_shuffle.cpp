@@ -71,9 +71,10 @@ static bool is_sqrt_power_of_2(int x) {
     return s > 0 && (s & (s - 1)) == 0;
 }
 
-static BenchmarkResult run_my_shuffle(mpc_comm<mpc_int>& com, int sz, int len) {
+static BenchmarkResult run_my_shuffle(mpc_comm<mpc_int>& com, int sz, int len,
+        const std::string& protocol_name) {
     BenchmarkResult r;
-    r.protocol = "my_shuffle";
+    r.protocol = protocol_name;
     r.sz = sz;
     r.len = len;
 
@@ -193,7 +194,7 @@ int main(int argc, char* argv[]) {
     if (protocol.empty() || sz <= 0 || len <= 0) {
         if (world.rank() == 0) {
             std::cerr << "Usage: mpiexec -n 5 benchmark_shuffle --protocol <name> --sz <n> --len <m>\n"
-                      << "  Protocols: my_shuffle, rpm_shuffle\n";
+                      << "  Protocols: my_shuffle, keller_shuffle, keller_based_our_shuffle, rpm_shuffle\n";
         }
         return 1;
     }
@@ -217,8 +218,10 @@ int main(int argc, char* argv[]) {
         auto wall_start = std::chrono::high_resolution_clock::now();
         com.clear_resource();
         com.clear_run_mani();
-        if (protocol == "my_shuffle") {
-            r = run_my_shuffle(com, sz, len);
+        if (protocol == "my_shuffle"
+                || protocol == "keller_shuffle"
+                || protocol == "keller_based_our_shuffle") {
+            r = run_my_shuffle(com, sz, len, protocol);
         } else if (protocol == "rpm_shuffle") {
             r = run_rpm_shuffle(com, sz, len);
         } else {

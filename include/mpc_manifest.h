@@ -25,6 +25,7 @@ struct perm_mat_descriptor {
 struct keller_shuffle_descriptor {
 	int sz;
 	int len = 1;
+	std::vector<int> participants;
 };
 
 /*

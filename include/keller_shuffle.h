@@ -53,6 +53,40 @@ namespace keller_shuffle_detail {
 	template <typename mpc_int>
 	using keller_pool_key = std::pair<int, int>;  // (sz, len)
 
+	inline std::vector<int> default_keller_participants(int n, int thres) {
+		std::vector<int> participants;
+		participants.reserve(thres + 1);
+		for (int i = 0; i <= thres; ++i) {
+			participants.push_back(i);
+		}
+		return participants;
+	}
+
+	inline std::vector<int> normalize_keller_participants(
+		const std::vector<int>& participants, int n, int thres) {
+		std::vector<int> normalized = participants;
+		if (normalized.empty()) {
+			normalized = default_keller_participants(n, thres);
+		}
+		std::vector<int> deduped;
+		deduped.reserve(normalized.size());
+		for (int party : normalized) {
+			if (std::find(deduped.begin(), deduped.end(), party) == deduped.end()) {
+				deduped.push_back(party);
+			}
+		}
+		normalized.swap(deduped);
+		for (int party : normalized) {
+			if (party < 0 || party >= n) {
+				throw std::runtime_error("keller_shuffle: participant index out of range");
+			}
+		}
+		if ((int)normalized.size() < thres + 1) {
+			throw std::runtime_error("keller_shuffle: participant subset must contain at least t+1 parties");
+		}
+		return normalized;
+	}
+
 	template <typename mpc_int>
 	std::map<mpc_comm<mpc_int>*, std::map<keller_pool_key<mpc_int>,
 		std::queue<keller_shuffle_handle<mpc_int>>>>& get_keller_pool_map() {
@@ -143,6 +177,8 @@ inline void instantiate_keller_shuffle_resources(mpc_comm<mpc_int>& com,
 	const int sz = d.sz;
 	const int len = d.len > 0 ? d.len : 1;
 	const int batch_size = 1;  // Keller: fixed
+	const std::vector<int> participants =
+		keller_shuffle_detail::normalize_keller_participants(d.participants, n, com.thres);
 	auto& pool = keller_shuffle_detail::get_keller_pool<mpc_int>(&com);
 	auto key = std::make_pair(sz, len);
 
@@ -153,54 +189,80 @@ inline void instantiate_keller_shuffle_resources(mpc_comm<mpc_int>& com,
 	}
 
 	keller_shuffle_handle<mpc_int> h;
-	h.perm_precomputed.reserve(n);
-	mpc_manifest<mpc_int>* mani = nullptr;
-	DECLARE_MANIFEST(mpc_int);
-	DO_PARALLEL_MANI(com);
-	for (int i = 0; i < n; ++i) {
-		std::vector<int> perm = keller_shuffle_detail::make_random_perm<mpc_int>(sz, com.eng);
-		keller_perm_precomputed<mpc_int> precomputed;
-		{
-			const int me = com.me;
-			std::vector<BenesNetwork::permutation> perm_task;
-			if (me == i) {
-				std::vector<int> dest(sz);
-				for (int j = 0; j != sz; ++j) dest[perm[j]] = j;
-				BenesNetwork::Benes_network bn = BenesNetwork::route(logn, dest);
-				perm_task = BenesNetwork::decompose(bn, batch_size);
-				BenesNetwork::desttask_to_permtask(sz, perm_task);
-			} else {
-				perm_task.resize(2 * logn - 1, BenesNetwork::permutation(sz));
-			}
-			const auto& all_tasks = BenesNetwork::task_decompose(logn, batch_size);
-			precomputed.sz = sz;
-			precomputed.batch = batch_size;
-			precomputed.permat_batches.clear();
-			for (size_t bat = 0; bat != all_tasks.size(); ++bat) {
-				const auto& task = all_tasks[bat];
-				std::vector<int> map(sz);
-				int next = 0;
-				int batch_sz = static_cast<int>(task[0].size());
-				for (const std::vector<int>& touched : task) {
-					for (int v : touched) {
-						map[v] = next;
-						++next;
-					}
-				}
-				vectors<mpc_int> permat(sz, task[0].size());
-				if (me == i) {
-					for (int j = 0; j != sz; ++j) {
-						permat[map[j]][map[perm_task[bat][j]] % batch_sz] = mpc_int(1);
-					}
-				}
-				com.share(i, permat.data(), permat.size());
-				precomputed.permat_batches.push_back(std::move(permat));
+	h.perm_precomputed.reserve(participants.size());
+	const auto& all_tasks = BenesNetwork::task_decompose(logn, batch_size);
+	std::vector<std::vector<BenesNetwork::permutation>> perm_tasks(participants.size());
+	std::vector<std::vector<int>> maps(all_tasks.size(), std::vector<int>(sz));
+	std::vector<int> batch_sizes(all_tasks.size(), 0);
+	for (size_t bat = 0; bat != all_tasks.size(); ++bat) {
+		const auto& task = all_tasks[bat];
+		int next = 0;
+		batch_sizes[bat] = static_cast<int>(task[0].size());
+		for (const std::vector<int>& touched : task) {
+			for (int v : touched) {
+				maps[bat][v] = next++;
 			}
 		}
-		h.perm_precomputed.push_back(std::move(precomputed));
-		STAGE_PARALLEL_MANI(com);
 	}
-	END_PARALLEL_MANI(com);
+	for (size_t idx = 0; idx != participants.size(); ++idx) {
+		const int party = participants[idx];
+		std::vector<int> perm = keller_shuffle_detail::make_random_perm<mpc_int>(sz, com.eng);
+		if (com.me == party) {
+			std::vector<int> dest(sz);
+			for (int j = 0; j != sz; ++j) dest[perm[j]] = j;
+			BenesNetwork::Benes_network bn = BenesNetwork::route(logn, dest);
+			perm_tasks[idx] = BenesNetwork::decompose(bn, batch_size);
+			BenesNetwork::desttask_to_permtask(sz, perm_tasks[idx]);
+		} else {
+			perm_tasks[idx].resize(all_tasks.size(), BenesNetwork::permutation(sz));
+		}
+		keller_perm_precomputed<mpc_int> precomputed;
+		precomputed.sz = sz;
+		precomputed.batch = batch_size;
+		precomputed.permat_batches.resize(all_tasks.size());
+		for (size_t bat = 0; bat != all_tasks.size(); ++bat) {
+			precomputed.permat_batches[bat].init(sz, batch_sizes[bat]);
+		}
+		h.perm_precomputed.push_back(std::move(precomputed));
+	}
+
+	for (size_t bat = 0; bat != all_tasks.size(); ++bat) {
+		const int batch_sz = batch_sizes[bat];
+		const size_t flat_sz = static_cast<size_t>(sz) * batch_sz;
+		std::vector<mpi::request> req;
+		std::vector<std::vector<std::vector<mpc_int>>> send_buffers(participants.size());
+		for (size_t idx = 0; idx != participants.size(); ++idx) {
+			const int dealer = participants[idx];
+			vectors<mpc_int>& permat = h.perm_precomputed[idx].permat_batches[bat];
+			if (com.me == dealer) {
+				send_buffers[idx].assign(n, std::vector<mpc_int>(flat_sz));
+				for (int row = 0; row != sz; ++row) {
+					for (int col = 0; col != batch_sz; ++col) {
+						permat[row][col] = mpc_int(0);
+					}
+				}
+				for (int row = 0; row != sz; ++row) {
+					permat[maps[bat][row]][maps[bat][perm_tasks[idx][bat][row]] % batch_sz] = mpc_int(1);
+				}
+				for (size_t pos = 0; pos != flat_sz; ++pos) {
+					polynomial<mpc_int> P = com.sss.share(permat.data()[pos], com.eng);
+					permat.data()[pos] = P(dealer + 1);
+					for (int to = 0; to != n; ++to) {
+						if (to == dealer) continue;
+						send_buffers[idx][to][pos] = P(to + 1);
+					}
+				}
+				for (int to = 0; to != n; ++to) {
+					if (to == dealer) continue;
+					com.isend(req, to, 0, send_buffers[idx][to].data(), flat_sz, nullptr);
+				}
+			} else {
+				com.recv(dealer, 0, permat.data(), flat_sz, nullptr);
+			}
+		}
+		mpi::wait_all(req.begin(), req.end());
+		com.runtime_mani->cnt_round += 1;
+	}
 	pool[key].push(std::move(h));
 }
 
@@ -210,7 +272,8 @@ inline void instantiate_keller_shuffle_resources(mpc_comm<mpc_int>& com,
  */
 template <typename mpc_int>
 void keller_shuffle_off(mpc_comm<mpc_int>& com, int sz,
-	mpc_manifest<mpc_int>* mani, int len = 1) {
+	mpc_manifest<mpc_int>* mani, int len = 1,
+	const std::vector<int>& participants = {}) {
 	if (!mani) {
 		throw std::runtime_error("keller_shuffle_off: mani must be non-null (use prepare flow)");
 	}
@@ -222,9 +285,11 @@ void keller_shuffle_off(mpc_comm<mpc_int>& com, int sz,
 	keller_shuffle_descriptor d;
 	d.sz = sz;
 	d.len = len;
+	d.participants = keller_shuffle_detail::normalize_keller_participants(
+		participants, com.n, com.thres);
 	mani->keller_shuffle_descriptors.push_back(d);
 	// rand_double for reduce in online phase: one Beaver triple per element per batch.
-	mani->cnt_rand_double += com.n * num_batches * sz * len;
+	mani->cnt_rand_double += d.participants.size() * num_batches * sz * len;
 }
 
 /*
@@ -285,11 +350,12 @@ void keller_shuffle_on(mpc_comm<mpc_int>& com, vectors<mpc_int> val[], int sz) {
  */
 template <typename mpc_int>
 void keller_shuffle(mpc_comm<mpc_int>& com, int sz,
-	mpc_manifest<mpc_int>* mani, int len = 1) {
+	mpc_manifest<mpc_int>* mani, int len = 1,
+	const std::vector<int>& participants = {}) {
 	if (!mani) {
 		throw std::runtime_error("keller_shuffle: mani must be non-null for offline");
 	}
-	keller_shuffle_off(com, sz, mani, len);
+	keller_shuffle_off(com, sz, mani, len, participants);
 }
 
 /*
