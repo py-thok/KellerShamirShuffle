@@ -6,6 +6,8 @@ The code implements Shamir secret sharing schemes with shuffle protocols built a
 
 The protocols are implemented with semi-honest security for benchmarking efficiency. Please note that this code has not undergone a formal security audit and is intended for research and experimental purposes only.
 
+**Our benchmark results can be found under** `results/` **directory.**
+
 ---
 
 ## Prerequisites
@@ -39,9 +41,8 @@ Note that since the code is based on Shamir secret sharing, `MPI_NUM_PARTIES` mu
 
 ---
 
-## Running Benchmarks
+## Benchmarks
 
-Benchmarks compare shuffle protocols across different `sz` (number of rows) and `len` (row length) parameters.
 
 ### Run benchmarks
 
