@@ -68,7 +68,7 @@ make run_benchmarks_sz    # scaling by number of rows
 This compares:
 
 - `keller_shuffle`: Keller permutation protocol serially executed as the baseline
-- `keller_based_our_shuffle`: Keller permutation + the semi-honest linear scheme from `mine.pdf`
+- `keller_based_our_shuffle`: Keller permutation + the semi-honest transformation in our paper.
 
 **Optional arguments:**
 - `--time-limit SEC` — Timeout per (sz, len) run (default: 600)
