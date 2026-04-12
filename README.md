@@ -8,6 +8,32 @@ The protocols are implemented with semi-honest security for benchmarking efficie
 
 **Our benchmark results can be found under** `results/` **directory.**
 
+
+## Current results
+
+The following tables are generated from the CSV files currently under `results/`.
+
+**Varying by number of parties** (`sz = 4096`, `len = 1`)
+
+| n | Keller offline (s) | Keller online (s) | Keller total (s) | Our offline (s) | Our online (s) | Our total (s) |
+|---|---:|---:|---:|---:|---:|---:|
+| 3  | 1.665 | 3.165 | 4.830 | 5.219 | 0.086 | 5.306 |
+| 6  | 7.372 | 6.486 | 13.858 | 14.260 | 0.154 | 14.414 |
+| 9  | 24.967 | 10.078 | 35.045 | 37.069 | 0.226 | 37.295 |
+| 12 | 50.142 | 13.692 | 63.834 | 64.794 | 0.296 | 65.090 |
+| 15 | 106.321 | 17.209 | 123.529 | 124.384 | 0.369 | 124.753 |
+
+**Varying by number of items** (`n = 3`, `len = 1`)
+
+| sz | Keller offline (s) | Keller online (s) | Keller total (s) | Our offline (s) | Our online (s) | Our total (s) |
+|---:|---:|---:|---:|---:|---:|---:|
+| 1024   | 0.750 | 2.371 | 3.121 | 3.137 | 0.082 | 3.219 |
+| 4096   | 1.665 | 3.165 | 4.830 | 5.219 | 0.086 | 5.306 |
+| 16384  | 6.375 | 4.946 | 11.321 | 11.154 | 0.106 | 11.260 |
+| 65536  | 26.040 | 11.479 | 37.519 | 39.078 | 0.192 | 39.270 |
+| 262144 | 119.780 | 39.812 | 159.592 | 159.523 | 0.507 | 160.030 |
+
+
 ---
 
 ## Prerequisites
