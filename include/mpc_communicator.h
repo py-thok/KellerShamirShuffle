@@ -60,9 +60,6 @@ public:
 	void share(int who, mpc_int& val, mpc_manifest<mpc_int>* mani = nullptr);
 	void share(int who, mpc_int val[], size_t sz, mpc_manifest<mpc_int>* mani = nullptr);
 	void share(int who, std::vector<mpc_int>& val, size_t sz, mpc_manifest<mpc_int>* mani = nullptr);
-	void additive_share(int who, mpc_int& val, mpc_manifest<mpc_int>* mani = nullptr);
-	void additive_share(int who, mpc_int val[], size_t sz, mpc_manifest<mpc_int>* mani = nullptr);
-	void additive_share(int who, std::vector<mpc_int>& val, size_t sz, mpc_manifest<mpc_int>* mani = nullptr);
 
 	/*
 	* val should be in cyphertext.
@@ -80,21 +77,6 @@ public:
 	void recon_for(int who, mpc_int& val, mpc_manifest<mpc_int>* mani = nullptr);
 	void recon_for(int who, mpc_int val[], size_t sz, mpc_manifest<mpc_int>* mani = nullptr);
 
-	void additive_recon(mpc_int& val, mpc_manifest<mpc_int>* mani = nullptr);
-	void additive_recon(mpc_int val[], size_t sz, mpc_manifest<mpc_int>* mani = nullptr);
-	void additive_recon_for(int forwho, mpc_int val[], size_t sz, mpc_manifest<mpc_int>* mani = nullptr);
-
-	/*
-	* Conversion between Shamir's secret sharing and additive secret sharing.
-	*/
-	void to_additive(mpc_int& val, mpc_manifest<mpc_int>* mani = nullptr);
-	void to_additive(mpc_int val[], size_t sz, mpc_manifest<mpc_int>* mani = nullptr);
-	void to_shamir(mpc_int& val, mpc_manifest<mpc_int>* mani = nullptr);
-	void to_shamir(mpc_int val[], size_t sz, mpc_manifest<mpc_int>* mani = nullptr);
-
-	void to_additive(const std::vector<int>& T, mpc_int val[], size_t sz, mpc_manifest<mpc_int>* mani = nullptr);
-	void to_shamir(const std::vector<int>& T, mpc_int val[], size_t sz, mpc_manifest<mpc_int>* mani = nullptr);
-
 	void reduce(mpc_int val[], size_t sz, mpc_manifest<mpc_int>* mani = nullptr);
 
 	/*
@@ -107,25 +89,20 @@ public:
 
 	vectors<mpc_int> demux(vectors<mpc_int> bits, mpc_manifest<mpc_int>* mani = nullptr);
 
-	std::vector<mpc_int> inner_prod(const std::vector<mpc_int*>& v1, const std::vector<mpc_int*>& v2,
-		int len, size_t sz, mpc_manifest<mpc_int>* mani = nullptr);
-
 	/*
 	* prepare_xxx functions are incremental: it append new random values back to old ones.
-	* So rand/rand_double/rand_bit/rand_sum should be used from back to head, and poped out in time.
+	* So rand/rand_double/rand_bit should be used from back to head, and poped out in time.
 	*/
 	void prepare_rand(size_t sz, mpc_manifest<mpc_int>* mani = nullptr);
 	void prepare_rand(int who, size_t sz, mpc_manifest<mpc_int>* mani = nullptr);
 	void prepare_rand_double(size_t sz, mpc_manifest<mpc_int>* mani = nullptr);
 	void prepare_rand_bit(size_t sz, mpc_manifest<mpc_int>* mani = nullptr);
-	void prepare_rand_sum(size_t sz, int lambda, mpc_manifest<mpc_int>* mani = nullptr);
 	void prepare_rand_digit(size_t sz, int base, mpc_manifest<mpc_int>* mani = nullptr);
 
 	mpc_int fetch_rand(mpc_manifest<mpc_int>* mani = nullptr);
 	void fetch_rand(size_t sz, mpc_int* res, mpc_manifest<mpc_int>* mani = nullptr);
 	std::vector<mpc_int> fetch_rand_double(mpc_manifest<mpc_int>* mani = nullptr);
 	void fetch_rand_double(size_t sz, mpc_int* res, mpc_manifest<mpc_int>* mani = nullptr);
-	void fetch_rand_sum(size_t sz, mpc_int* res, mpc_manifest<mpc_int>* mani = nullptr);
 	void fetch_rand_bit(size_t sz, mpc_int* res, mpc_manifest<mpc_int>* mani = nullptr);
 	void fetch_rand_digit(size_t sz, int base, mpc_int* res, mpc_manifest<mpc_int>* mani = nullptr);
 
@@ -142,7 +119,6 @@ public:
 		size_t rand_size = 0;
 		size_t rand_double_pairs = 0;  // each pair = 2 mpc_int for Beaver triple
 		size_t rand_bit_size = 0;
-		size_t rand_sum_size = 0;
 	};
 	RandResourceCounts get_rand_resource_counts() const;
 
@@ -215,7 +191,6 @@ protected:
 	std::vector<mpc_int> rand;
 	std::vector<mpc_int> rand_double;
 	std::vector<mpc_int> rand_bit;
-	std::vector<mpc_int> rand_sum;
 
 	std::map<int, std::vector<mpc_int>> rand_digit;
 

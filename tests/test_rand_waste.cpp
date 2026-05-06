@@ -65,7 +65,6 @@ protected:
         size_t alloc_rand = mani.cnt_rand;
         size_t alloc_rand_double = mani.cnt_rand_double;
         size_t alloc_rand_bit = mani.cnt_rand_bit;
-        size_t alloc_rand_sum = mani.cnt_rand_sum;
 
         com->prepare(mani, false, false);
         run_online();
@@ -83,7 +82,6 @@ protected:
             check("rand_double", rem.rand_double_pairs, alloc_rand_double);
             check("rand", rem.rand_size, alloc_rand);
             check("rand_bit", rem.rand_bit_size, alloc_rand_bit);
-            check("rand_sum", rem.rand_sum_size, alloc_rand_sum);
         }
     }
 

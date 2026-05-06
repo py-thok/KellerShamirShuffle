@@ -260,32 +260,6 @@ TEST_F(MpcCommunicatorTest, MaliciousPrepareFetchRandBit) {
     }
 }
 
-TEST_F(MpcCommunicatorTest, MaliciousRejectsRandSumUntilImplemented) {
-    mpc_comm<mpc_int> malicious_com(*g_env, *g_world, security_model::malicious);
-    EXPECT_THROW(malicious_com.prepare_rand_sum(4, LAMBDA), std::logic_error);
-    std::vector<mpc_int> r(4);
-    EXPECT_THROW(malicious_com.fetch_rand_sum(4, r.data()), std::logic_error);
-}
-
-TEST_F(MpcCommunicatorTest, MaliciousRejectsAdditiveAndConversionHelpers) {
-    mpc_comm<mpc_int> malicious_com(*g_env, *g_world, security_model::malicious);
-    mpc_int val = 7;
-    std::vector<mpc_int> vals = {1, 2, 3};
-    std::vector<int> participants = {0, 1, 2};
-
-    EXPECT_THROW(malicious_com.additive_share(0, val), std::logic_error);
-    EXPECT_THROW(malicious_com.additive_recon(val), std::logic_error);
-    EXPECT_THROW(malicious_com.additive_recon_for(0, vals.data(), vals.size()), std::logic_error);
-    EXPECT_THROW(malicious_com.to_additive(val), std::logic_error);
-    EXPECT_THROW(malicious_com.to_additive(vals.data(), vals.size()), std::logic_error);
-    EXPECT_THROW(malicious_com.to_shamir(val), std::logic_error);
-    EXPECT_THROW(malicious_com.to_shamir(vals.data(), vals.size()), std::logic_error);
-    EXPECT_THROW(malicious_com.to_additive(participants, vals.data(), vals.size()), std::logic_error);
-    EXPECT_THROW(malicious_com.to_shamir(participants, vals.data(), vals.size()), std::logic_error);
-    std::vector<mpc_int*> empty_ptrs;
-    EXPECT_THROW(malicious_com.inner_prod(empty_ptrs, empty_ptrs, 0, 0), std::logic_error);
-}
-
 TEST_F(MpcCommunicatorTest, MaliciousPrepareFetchRandDigit) {
     mpc_comm<mpc_int> malicious_com(*g_env, *g_world, security_model::malicious);
     int base = 10;
@@ -370,44 +344,6 @@ TEST_F(MpcCommunicatorTest, ReconVectors) {
     }
 }
 
-// --- Additive Share & Recon ---
-TEST_F(MpcCommunicatorTest, AdditiveShareReconSingle) {
-    mpc_int val = 123;
-    int sharer = 0;
-    com->additive_share(sharer, val);
-    com->additive_recon(val);
-    EXPECT_EQ(val, 123);
-}
-
-TEST_F(MpcCommunicatorTest, AdditiveShareReconArray) {
-    const size_t sz = 8;
-    std::vector<mpc_int> vals(sz);
-    for (size_t i = 0; i < sz; ++i) vals[i] = static_cast<int>(i + 1);
-    int sharer = 1;
-    com->additive_share(sharer, vals.data(), sz);
-    com->additive_recon(vals.data(), sz);
-    for (size_t i = 0; i < sz; ++i) {
-        EXPECT_EQ(vals[i], static_cast<int>(i + 1));
-    }
-}
-
-TEST_F(MpcCommunicatorTest, AdditiveReconFor) {
-    const size_t sz = 4;
-    std::vector<mpc_int> vals(sz);
-    for (size_t i = 0; i < sz; ++i) vals[i] = static_cast<int>(i);
-    int sharer = 0;
-    com->additive_share(sharer, vals.data(), sz);
-    int forwho = com->n - 1;
-    com->additive_recon_for(forwho, vals.data(), sz);
-    if (com->me == forwho) {
-        mpc_int expected = 0;
-        for (size_t i = 0; i < sz; ++i) expected += static_cast<int>(i);
-        mpc_int sum = 0;
-        for (size_t i = 0; i < sz; ++i) sum += vals[i];
-        EXPECT_EQ(sum, expected);
-    }
-}
-
 // --- Recon2 (2t-degree) ---
 TEST_F(MpcCommunicatorTest, Recon2Single) {
     mpc_int a = 2, b = 3;
@@ -432,35 +368,6 @@ TEST_F(MpcCommunicatorTest, Recon2Array) {
     com->recon2(c.data(), sz);
     for (size_t i = 0; i < sz; ++i) {
         EXPECT_EQ(c[i], static_cast<int>((i + 1) * (i + 2)));
-    }
-}
-
-// --- to_additive / to_shamir ---
-TEST_F(MpcCommunicatorTest, ToAdditiveToShamir) {
-    mpc_int val = 77;
-    com->share(0, val);
-    com->to_additive(val);
-    com->additive_recon(val);
-    EXPECT_EQ(val, 77);
-}
-
-TEST_F(MpcCommunicatorTest, ToShamirFromAdditive) {
-    mpc_int val = 55;
-    com->additive_share(0, val);
-    com->to_shamir(val);
-    com->recon(val);
-    EXPECT_EQ(val, 55);
-}
-
-TEST_F(MpcCommunicatorTest, ToAdditiveArray) {
-    const size_t sz = 4;
-    std::vector<mpc_int> vals(sz);
-    for (size_t i = 0; i < sz; ++i) vals[i] = static_cast<int>(i);
-    com->share(0, vals.data(), sz);
-    com->to_additive(vals.data(), sz);
-    com->additive_recon(vals.data(), sz);
-    for (size_t i = 0; i < sz; ++i) {
-        EXPECT_EQ(vals[i], static_cast<int>(i));
     }
 }
 
@@ -550,14 +457,6 @@ TEST_F(MpcCommunicatorTest, PrepareFetchRandBit) {
     com->clear_resource();
 }
 
-// --- prepare_rand_sum / fetch_rand_sum ---
-TEST_F(MpcCommunicatorTest, PrepareFetchRandSum) {
-    com->prepare_rand_sum(5, LAMBDA);
-    std::vector<mpc_int> r(5);
-    com->fetch_rand_sum(5, r.data());
-    com->clear_resource();
-}
-
 // --- prepare_rand_digit / fetch_rand_digit ---
 TEST_F(MpcCommunicatorTest, PrepareFetchRandDigit) {
     int base = 10;
@@ -586,31 +485,6 @@ TEST_F(MpcCommunicatorTest, Demux) {
     // onehot should be 2x4 (one-hot encoding of 2-bit values)
     EXPECT_EQ(onehot.num, 2u);
     EXPECT_EQ(onehot.len, 4u);
-}
-
-// --- Inner product ---
-TEST_F(MpcCommunicatorTest, InnerProd) {
-    const int len = 3;
-    const size_t sz = 2;
-    com->prepare_rand_double(sz);
-    std::vector<mpc_int> v1_data(len * sz), v2_data(len * sz);
-    std::vector<mpc_int*> v1(sz), v2(sz);
-    for (size_t b = 0; b < sz; ++b) {
-        v1[b] = &v1_data[b * len];
-        v2[b] = &v2_data[b * len];
-        for (int i = 0; i < len; ++i) {
-            v1_data[b * len + i] = static_cast<int>(i + 1);
-            v2_data[b * len + i] = static_cast<int>(i + 1);
-        }
-    }
-    com->share(0, v1_data.data(), v1_data.size());
-    com->share(1, v2_data.data(), v2_data.size());
-    std::vector<mpc_int> result = com->inner_prod(v1, v2, len, sz);
-    com->recon(result.data(), sz);
-    // 1*1 + 2*2 + 3*3 = 14
-    EXPECT_EQ(result[0], 14);
-    EXPECT_EQ(result[1], 14);
-    com->clear_resource();
 }
 
 // --- Peek ---
@@ -668,38 +542,6 @@ TEST_F(MpcCommunicatorTest, ReconForArray) {
     for (size_t i = 0; i < sz; ++i) {
         EXPECT_EQ(vals[i], static_cast<int>(i));
     }
-}
-
-// --- to_additive / to_shamir with subset T ---
-TEST_F(MpcCommunicatorTest, ToAdditiveWithT) {
-    std::vector<int> T;
-    for (int i = 0; i <= com->thres + 1 && i < com->n; ++i) T.push_back(i);
-    if (T.size() <= static_cast<size_t>(com->thres + 1)) return;
-    const size_t sz = 2;
-    std::vector<mpc_int> vals(sz);
-    vals[0] = 11; vals[1] = 22;
-    com->share(0, vals.data(), sz);
-    com->to_additive(T, vals.data(), sz);
-    com->additive_recon(vals.data(), sz);
-    EXPECT_EQ(vals[0], 11);
-    EXPECT_EQ(vals[1], 22);
-}
-
-TEST_F(MpcCommunicatorTest, ToShamirWithT) {
-    // to_shamir(T) converts additive shares (among T) to Shamir
-    // Use to_additive(T) then to_shamir(T) to test the T-subset path
-    std::vector<int> T;
-    for (int i = 0; i <= com->thres + 1 && i < com->n; ++i) T.push_back(i);
-    if (T.size() <= static_cast<size_t>(com->thres + 1)) return;
-    const size_t sz = 2;
-    std::vector<mpc_int> vals(sz);
-    vals[0] = 33; vals[1] = 44;
-    com->share(0, vals.data(), sz);       // Shamir shares
-    com->to_additive(T, vals.data(), sz); // additive among T
-    com->to_shamir(T, vals.data(), sz);   // back to Shamir
-    com->recon(vals.data(), sz);
-    EXPECT_EQ(vals[0], 33);
-    EXPECT_EQ(vals[1], 44);
 }
 
 // --- prepare_rand(who) ---

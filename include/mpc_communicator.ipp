@@ -361,65 +361,6 @@ void mpc_comm<mpc_int>::share_malicious(int who, std::vector<mpc_int>& val, size
 }
 
 template<typename mpc_int>
-inline void mpc_comm<mpc_int>::additive_share(int who, mpc_int& val, mpc_manifest<mpc_int>* mani)
-{
-	RECORD;
-	if (is_malicious()) {
-		throw_malicious_unimplemented("additive_share");
-	}
-	if (mani) mani->cnt_round += 1;
-	else runtime_mani->cnt_round += 1;
-	if (who == me) {
-		mpc_int me_share(val);
-		for (int i(0); i != n; ++i) {
-			if (i == me) continue;
-			mpc_int it_share(rand_uniform(mpc_int(), eng));
-			me_share -= it_share;
-			send(i, 0, it_share, mani);
-		}
-		if (!mani) val = me_share;
-	} else {
-		recv(who, 0, val, mani);
-	}
-}
-
-template<typename mpc_int>
-inline void mpc_comm<mpc_int>::additive_share(int who, mpc_int val[], size_t sz, mpc_manifest<mpc_int>* mani)
-{
-	RECORD;
-	if (is_malicious()) {
-		throw_malicious_unimplemented("additive_share");
-	}
-	if (mani) mani->cnt_round += 1;
-	else runtime_mani->cnt_round += 1;
-	if (who == me) {
-		std::vector<mpc_int> me_share(val, val + sz);
-		std::vector<mpc_int> it_share(sz);
-		for (int i(0); i != n; ++i) {
-			if (i == me) continue;
-			for (size_t j(0); j != sz; ++j) {
-				it_share[j] = rand_uniform(mpc_int(), eng);
-				me_share[j] -= it_share[j];
-			}
-			send(i, 0, it_share.data(), sz, mani);
-		}
-		if (!mani) memcpy(val, me_share.data(), sz * sizeof(mpc_int));
-	} else {
-		recv(who, 0, val, sz, mani);
-	}
-}
-
-template<typename mpc_int>
-inline void mpc_comm<mpc_int>::additive_share(int who, std::vector<mpc_int>& val, size_t sz, mpc_manifest<mpc_int>* mani)
-{
-	RECORD;
-	if (is_malicious()) {
-		throw_malicious_unimplemented("additive_share");
-	}
-	additive_share(who, val.data(), sz, mani);
-}
-
-template<typename mpc_int>
 void mpc_comm<mpc_int>::recon(mpc_int& val, mpc_manifest<mpc_int>* mani) {
 	if (is_malicious()) {
 		recon_malicious(val, mani);
@@ -1015,346 +956,6 @@ void mpc_comm<mpc_int>::recon_for_malicious(int who, mpc_int val[], size_t sz, m
 	broadcast(ok, who, mani);
 	if (ok.is_zero()) {
 		throw std::runtime_error("malicious recon_for: inconsistent shares");
-	}
-}
-
-template<typename mpc_int>
-inline void mpc_comm<mpc_int>::additive_recon(mpc_int& val, mpc_manifest<mpc_int>* mani)
-{
-	RECORD;
-	if (is_malicious()) {
-		throw_malicious_unimplemented("additive_recon");
-	}
-	mpc_int res = 0;
-	for (int i(0); i != n; ++i) {
-		mpc_int tem = val;
-		broadcast(tem, i, mani);
-		res += tem;
-	}
-	if (!mani) {
-		val = res;
-		runtime_mani->cnt_round += 1;
-	} else {
-		mani->cnt_round += 1;
-	}
-}
-
-template<typename mpc_int>
-inline void mpc_comm<mpc_int>::additive_recon(mpc_int val[], size_t sz, mpc_manifest<mpc_int>* mani)
-{
-	RECORD;
-	if (is_malicious()) {
-		throw_malicious_unimplemented("additive_recon");
-	}
-	std::vector<mpc_int> res(sz), tem(sz);
-	for (int i(0); i != n; ++i) {
-		if (i == me) {
-			broadcast(val, sz, i, mani);
-			for (int j(0); j != sz; ++j) res[j] += val[j];
-		}
-		else { 
-			broadcast(tem.data(), sz, i, mani);
-			for (int j(0); j != sz; ++j) res[j] += tem[j];
-		}
-	}
-	if (!mani) {
-		memcpy(val, res.data(), sz * sizeof(mpc_int));
-		runtime_mani->cnt_round += 1;
-	}
-	else {
-		mani->cnt_round += 1;
-	}
-}
-
-template<typename mpc_int>
-inline void mpc_comm<mpc_int>::additive_recon_for(int forwho, mpc_int val[], size_t sz, mpc_manifest<mpc_int>* mani)
-{
-	RECORD;
-	if (is_malicious()) {
-		throw_malicious_unimplemented("additive_recon_for");
-	}
-	if (mani) {
-		mani->cnt_round += 1;
-		return;
-	}
-	else runtime_mani->cnt_round += 1;
-	if (me == forwho) {
-		expand_buffer(sz, mani);
-		for (int fr(0); fr != n; ++fr) {
-			if (fr == me) continue;
-			recv(fr, 0, buf[fr].data(), sz, mani);
-			for (int j(0); j != sz && !mani; ++j) val[j] += buf[fr][j];
-		}
-	} else {
-		send(forwho, 0, val, sz, mani);
-	}
-}
-
-template<typename mpc_int>
-inline void mpc_comm<mpc_int>::to_additive(mpc_int& val, mpc_manifest<mpc_int>* mani)
-{
-	RECORD;
-	if (is_malicious()) {
-		throw_malicious_unimplemented("to_additive");
-	}
-	if (mani) {
-		mani->cnt_round += 1; // Count only "send".
-		fetch_rand(thres + 1, {}, mani);	
-		return;
-	}
-	else runtime_mani->cnt_round += 1;
-
-	std::vector<mpc_int> r(thres + 1);
-	fetch_rand(thres + 1, r.data(), mani);
-	mpc_int masked = val;
-	for (int who(0); who <= thres; ++who) masked += r[who];
-
-
-	DECLARE_MANIFEST(mpc_int);
-	DO_PARALLEL_MANI(*this);
-	recon_for(0, masked, mani);
-	for (int who(0); who <= thres; ++who) {
-		recon_for(who, r[who], mani);
-		STAGE_PARALLEL_MANI(*this);
-	}
-	END_PARALLEL_MANI(*this);
-
-
-	mpc_int me_share;
-	if (me == 0) {
-		DO_PARALLEL_MANI(*this);
-		mpc_int it_share;
-		for (int i(1); i != n; ++i) {
-			it_share = rand_uniform(mpc_int(), eng);
-			masked -= it_share;
-			send(i, 0, it_share, mani);
-			STAGE_PARALLEL_MANI(*this);
-		}
-		END_PARALLEL_MANI(*this);
-		me_share = masked;
-	} else {
-		recv(0, 0, me_share, mani);
-	}
-	if (me <= thres) me_share -= r[me];
-	if (!mani) val = me_share;
-}
-
-template<typename mpc_int>
-inline void mpc_comm<mpc_int>::to_additive(mpc_int val[], size_t sz, mpc_manifest<mpc_int>* mani)
-{
-	RECORD;
-	if (is_malicious()) {
-		throw_malicious_unimplemented("to_additive");
-	}
-	if (mani) {
-		mani->cnt_round += 1; // Count only "send".
-		fetch_rand((thres + 1) * sz, {}, mani);
-		return;
-	}
-	else runtime_mani->cnt_round += 1;
-
-	vectors<mpc_int> r(thres + 1, sz);
-	fetch_rand((thres + 1) * sz, r.data());
-	std::vector<mpc_int> masked(val, val + sz);
-	for (size_t bat(0); bat != sz; ++bat) {
-		for (int who(0); who <= thres; ++who) masked[bat] += r[who][bat];
-	}
-
-
-	DECLARE_MANIFEST(mpc_int);
-	DO_PARALLEL_MANI(*this);
-	recon_for(0, masked.data(), sz, mani);
-	STAGE_PARALLEL_MANI(*this);
-	for (int who(0); who <= thres; ++who) {
-		recon_for(who, r[who], sz, mani);
-		STAGE_PARALLEL_MANI(*this);
-	}
-	END_PARALLEL_MANI(*this);
-
-
-	std::vector<mpc_int> me_share(sz);
-	if (me == 0) {
-		DO_PARALLEL_MANI(*this);
-		std::vector<mpc_int> it_share(sz);
-		for (int i(1); i != n; ++i) {
-			for (size_t bat(0); bat != sz; ++bat) {
-				it_share[bat] = rand_uniform(mpc_int(), eng);
-				masked[bat] -= it_share[bat];
-			}
-			send(i, 0, it_share.data(), sz, PARALLEL_MANI);
-			STAGE_PARALLEL_MANI(*this);
-		}
-		END_PARALLEL_MANI(*this);
-		me_share = masked;
-	} else {
-		recv(0, 0, me_share.data(), sz, mani);
-	}
-	
-	if (me <= thres) {
-		for (size_t bat(0); bat != sz; ++bat) {
-			me_share[bat] -= r[me][bat];
-		}
-	}
-	if (!mani) memcpy(val, me_share.data(), sz * sizeof(mpc_int));
-}
-
-template<typename mpc_int>
-inline void mpc_comm<mpc_int>::to_shamir(mpc_int& val, mpc_manifest<mpc_int>* mani)
-{
-	RECORD;
-	if (is_malicious()) {
-		throw_malicious_unimplemented("to_shamir");
-	}
-	mpc_int me_share(0), tem(0);
-	DECLARE_MANIFEST(mpc_int);
-	DO_PARALLEL_MANI(*this);
-	for (int i(0); i != n; ++i) {
-		tem = val;
-		share(i, tem, PARALLEL_MANI);
-		me_share += tem;
-		STAGE_PARALLEL_MANI(*this);
-	}
-	END_PARALLEL_MANI(*this);
-	if (!mani) val = me_share;
-}
-
-template<typename mpc_int>
-inline void mpc_comm<mpc_int>::to_shamir(mpc_int val[], size_t sz, mpc_manifest<mpc_int>* mani)
-{
-	RECORD;
-	if (is_malicious()) {
-		throw_malicious_unimplemented("to_shamir");
-	}
-	vectors<mpc_int> me_share(sz, 1), tem(sz, 1);
-	DECLARE_MANIFEST(mpc_int);
-	DO_PARALLEL_MANI(*this);
-	for (int i(0); i != n; ++i) {
-		if (i == me) {
-			share(i, val, sz, mani);
-			for (size_t j(0); j != sz; ++j) me_share.at(j) += val[j];
-		} else {
-			share(i, tem.data(), sz, mani);
-			for (size_t j(0); j != sz; ++j) me_share.at(j) += tem.at(j);
-		}
-		STAGE_PARALLEL_MANI(*this);
-	}
-	END_PARALLEL_MANI(*this);
-	if (!mani) memcpy(val, me_share.data(), sz * sizeof(mpc_int));
-}
-
-template<typename mpc_int>
-inline void mpc_comm<mpc_int>::to_additive(const std::vector<int>& T, mpc_int val[], size_t sz, mpc_manifest<mpc_int>* mani)
-{
-	RECORD;
-	if (is_malicious()) {
-		throw_malicious_unimplemented("to_additive(T)");
-	}
-	if (T.size() < thres + 1) {
-		std::cerr << "mpc_comm::to_additive : too few participants (" << T.size() << " < " << thres + 1 << ")" << std::endl;
-		MPI_Barrier(world);
-		throw std::runtime_error("mpc_comm::to_additive : too few participants");
-	}
-	if (mani) {
-		int num = T.size();
-		fetch_rand(num * sz, {}, mani);
-		std::vector<mpc_int> masked;
-		DECLARE_MANIFEST(mpc_int);
-		DO_PARALLEL_MANI(*this);
-		recon_for(0, {}, sz, PARALLEL_MANI);
-		STAGE_PARALLEL_MANI(*this);
-		for (int who(0); who < num; ++who) {
-			recon_for(T[who], {}, sz, PARALLEL_MANI);
-			STAGE_PARALLEL_MANI(*this);
-		}
-		END_PARALLEL_MANI(*this);
-		std::vector<mpc_int> me_share(sz);
-		if (me == 0) {
-			mani->cnt_round += 1;
-		}
-		return;
-	}
-	int num = T.size();
-	vectors<mpc_int> r(num, sz);
-	fetch_rand(num * sz, r.data(), mani);
-	std::vector<mpc_int> masked(val, val + sz);
-	for (size_t bat(0); bat != sz; ++bat) {
-		for (int who(0); who != num; ++who) masked[bat] += r[who][bat];
-	}
-	DECLARE_MANIFEST(mpc_int);
-	DO_PARALLEL_MANI(*this);
-	recon_for(0, masked.data(), sz, PARALLEL_MANI);
-	STAGE_PARALLEL_MANI(*this);
-	for (int who(0); who < num; ++who) {
-		recon_for(T[who], r[who], sz, PARALLEL_MANI);
-		STAGE_PARALLEL_MANI(*this);
-	}
-	END_PARALLEL_MANI(*this);
-	std::vector<mpc_int> me_share(sz);
-	if (me == 0) {
-		std::vector<mpc_int> it_share(sz);
-		for (int i(0); i != num; ++i) {
-			if (T[i] == me) continue;
-			for (size_t bat(0); bat != sz; ++bat) {
-				it_share[bat] = rand_uniform(mpc_int(), eng);
-				masked[bat] -= it_share[bat];
-			}
-			send(T[i], 0, it_share.data(), sz, mani);
-		}
-		me_share = masked;
-		for (int i(0); i != num; ++i) {
-			if (T[i] == me) {
-				for (size_t bat(0); bat != sz; ++bat) {
-					me_share[bat] -= r[i][bat];
-				}
-			}
-		}
-		if (mani) mani->cnt_round += 1;
-		else runtime_mani->cnt_round += 1;
-	} else {
-		for (int i(0); i != num; ++i) {
-			if (T[i] == me) {
-				recv(0, 0, me_share.data(), sz, mani);
-				for (size_t bat(0); bat != sz; ++bat) {
-					me_share[bat] -= r[i][bat];
-				}
-			}
-		}
-	}
-	if (!mani) memcpy(val, me_share.data(), sz * sizeof(mpc_int));
-}
-
-template<typename mpc_int>
-inline void mpc_comm<mpc_int>::to_shamir(const std::vector<int>& T, mpc_int val[], size_t sz, mpc_manifest<mpc_int>* mani)
-{
-	RECORD;
-	if (is_malicious()) {
-		throw_malicious_unimplemented("to_shamir(T)");
-	}
-	if (T.size() < thres + 1) {
-		std::cerr << "mpc_comm::to_shamir : too few participants (" << T.size() << " < " << thres + 1 << ")" << std::endl;
-		MPI_Barrier(world);
-		throw std::runtime_error("mpc_comm::to_shamir : too few participants");
-	}
-	if (mani) {
-		return;
-	}
-	int num = T.size();
-	vectors<mpc_int> vec(num, sz);
-	DECLARE_MANIFEST(mpc_int);
-	DO_PARALLEL_MANI(*this);
-	for (int i(0); i != num; ++i) {
-		if (T[i] == me) {
-			for (size_t j(0); j != sz; ++j) vec[i][j] = val[j];
-		}
-		share(T[i], vec[i], sz, mani);
-		STAGE_PARALLEL_MANI(*this);
-	}
-	END_PARALLEL_MANI(*this);
-	for (size_t i(0); i != sz && !mani; ++i) val[i] = 0;
-	for (int i(0); i != num && !mani; ++i) {
-		for (size_t j(0); j != sz; ++j) {
-			val[j] += vec[i][j];
-		}
 	}
 }
 
@@ -2000,62 +1601,6 @@ void mpc_comm<mpc_int>::prepare_rand_bit(size_t sz, mpc_manifest<mpc_int>* mani)
 }
 
 template<typename mpc_int>
-void mpc_comm<mpc_int>::prepare_rand_sum(size_t sz, int lambda, mpc_manifest<mpc_int>* mani) {
-	RECORD;
-	if (sz == 0) return;
-	if (is_malicious()) {
-		throw_malicious_unimplemented("prepare_rand_sum");
-	}
-	int seglen(sz / n);
-	expand_buffer(sz, mani);
-	if (mani) {
-		int tmp_rnd = mani->cnt_round;
-		mani->cnt_rand_sum += sz;
-		for (int who(0); who != n; ++who) {
-			if (!SHOULD_SEND(n, me, who, thres)) continue;
-			size_t begin(seglen * who), end(who == n - 1 ? sz : begin + seglen);
-			mani->cnt_comm += (n - 1) * (end - begin) * sizeof(mpc_int);
-		}
-		mani->cnt_round = tmp_rnd;
-		return;
-	} else {
-		runtime_mani->cnt_rand_sum += sz;
-		runtime_mani->cnt_round += 1;
-	}
-	rand_sum.resize(rand_sum.size() + sz);
-	mpc_int* pout = &rand_sum[rand_sum.size() - sz];
-	std::vector<mpi::request> req;
-	for (int who(0); who != n; ++who) {
-		if (!SHOULD_SEND(n, me, who, thres)) continue;
-		size_t begin(seglen * who), end(who == n - 1 ? sz : begin + seglen);
-		for (int i(begin); i != end && !mani; ++i) {
-			mpc_int t = rand_small(mpc_int(), eng, lambda);
-			polynomial P = sss.share(t, eng);
-			for (int to(0); to != n; ++to) {
-				buf[to][i] = P(to + 1);
-			}
-		}
-		for (int to(0); to != n; ++to) {
-			if (to != me)
-				isend(req, to, 0, buf[to].data() + begin, end - begin);
-		}
-	}
-	for (int who(0); who != n; ++who) {
-		size_t begin(seglen * who), end(who == n - 1 ? sz : begin + seglen);
-		if (who != me) world.recv(who, 0, &pout[begin], end - begin);
-		else for (int i(begin); i != end && !mani; ++i) pout[i] = buf[me][i];
-		for (int i(1); i <= thres; ++i) {
-			int fr(who + i);
-			if (fr >= n) fr -= n;
-			if (fr != me)
-				recv(fr, 0, buf[fr].data() + begin, end - begin);
-			for (int j(begin); j != end && !mani; ++j) pout[j] += buf[fr][j];
-		}
-	}
-	mpi::wait_all(req.begin(), req.end());
-}
-
-template<typename mpc_int>
 mpc_int mpc_comm<mpc_int>::fetch_rand(mpc_manifest<mpc_int>* mani) {
 	RECORD;
 	if (mani) {
@@ -2148,29 +1693,6 @@ inline void mpc_comm<mpc_int>::fetch_rand_double(size_t sz, mpc_int* res, mpc_ma
 }
 
 template<typename mpc_int>
-inline void mpc_comm<mpc_int>::fetch_rand_sum(size_t sz, mpc_int* res, mpc_manifest<mpc_int>* mani)
-{
-	RECORD;
-	if (mani) {
-		prepare_rand_sum(sz, LAMBDA, mani);
-		return;
-	}
-	if (!ALLOW_AUTO_FIX) {
-		if (rand_sum.size() < sz) {
-			std::cerr << std::endl << "fetch_rand_sum: Not enough random numbers!" << std::endl;
-			throw "fetch_rand_sum: Not enough random numbers!";
-		}
-	} else while (rand_sum.size() < sz) {
-		prepare_rand_sum(sz, LAMBDA);
-	}
-	auto iter = rand_sum.rbegin();
-	for (size_t i(0); i != sz; ++i) {
-		res[i] = *iter++;
-	}
-	rand_sum.erase(rand_sum.end() - sz, rand_sum.end());
-}
-
-template<typename mpc_int>
 inline void mpc_comm<mpc_int>::fetch_rand_bit(size_t sz, mpc_int* res, mpc_manifest<mpc_int>* mani) {
 	RECORD;
 	if (mani) {
@@ -2223,7 +1745,6 @@ inline void mpc_comm<mpc_int>::clear_resource() {
 	rand.clear();
 	rand_bit.clear();
 	rand_double.clear();
-	rand_sum.clear();
 	clear_perm_mat_resources<mpc_int>(this);
 	clear_keller_shuffle_resources<mpc_int>(this);
 	clear_keller_based_shuffle_resources<mpc_int>(this);
@@ -2235,7 +1756,6 @@ inline typename mpc_comm<mpc_int>::RandResourceCounts mpc_comm<mpc_int>::get_ran
 	r.rand_size = rand.size();
 	r.rand_double_pairs = rand_double.size() / 2;
 	r.rand_bit_size = rand_bit.size();
-	r.rand_sum_size = rand_sum.size();
 	return r;
 }
 
@@ -2301,37 +1821,6 @@ inline vectors<mpc_int> mpc_comm<mpc_int>::demux(vectors<mpc_int> bits, mpc_mani
 }
 
 template<typename mpc_int>
-std::vector<mpc_int> mpc_comm<mpc_int>::inner_prod(const std::vector<mpc_int*>& v1,
-	const std::vector<mpc_int*>& v2,
-	int len, size_t sz, mpc_manifest<mpc_int>* mani)
-{
-	RECORD;
-	if (is_malicious()) {
-		throw_malicious_unimplemented("inner_prod");
-	}
-	if (mani) {
-		prepare_rand_double(sz, mani);
-		recon2({}, sz, mani);
-		return {};
-	}
-	std::vector<mpc_int> ret;
-	iterator_double pdou = &rand_double[rand_double.size() - sz * 2];
-	ret.resize(sz, 0);
-	for (size_t batch(0); batch != sz; ++batch) {
-		for (int i(0); i != len; ++i) {
-			ret[batch] += v1[batch][i] * v2[batch][i];
-		}
-		ret[batch] += (pdou + batch).two();
-	}
-	recon2(&ret[0], sz, mani);
-	for (size_t batch(0); batch != sz; ++batch) {
-		ret[batch] -= (pdou + batch).one();
-	}
-	rand_double.erase(rand_double.end() - (sz * 2), rand_double.end());
-	return ret;
-}
-
-template<typename mpc_int>
 void mpc_comm<mpc_int>::prepare(mpc_manifest<mpc_int> realmani, bool output, bool incremental)
 {
 	mpc_manifest<mpc_int>* mani = nullptr; // DO NOT USE THIS
@@ -2372,24 +1861,6 @@ void mpc_comm<mpc_int>::prepare(mpc_manifest<mpc_int> realmani, bool output, boo
 		STAGE_PARALLEL_MANI(*this);
 	}
 	prepare_rand_double(realmani.cnt_rand_double);
-	if (output) {
-		std::cout << "\t done in " << clock() - t << "." << std::endl;
-		std::cout << "Preparing rand_sum..." << std::flush;
-		t = clock();
-	}
-	if (!incremental) {
-		if (realmani.cnt_rand_sum <= rand_sum.size()) realmani.cnt_rand_sum = 0;
-		else realmani.cnt_rand_sum -= rand_sum.size();
-	}
-	STAGE_PARALLEL_MANI(*this);
-
-
-	while (realmani.cnt_rand_sum >= 1000000) {
-		prepare_rand_sum(1000000, LAMBDA);
-		realmani.cnt_rand_sum -= 1000000;
-		STAGE_PARALLEL_MANI(*this);
-	} 
-	prepare_rand_sum(realmani.cnt_rand_sum, LAMBDA);
 	if (output) {
 		std::cout << "\t done in " << clock() - t << "." << std::endl;
 		std::cout << "Preparing rand_bit..." << std::flush;
@@ -2644,7 +2115,6 @@ std::ostream& operator<<(std::ostream& os, const mpc_comm<mpc_int>& com) {
 		os << "\tNumber of Rand\t: " << com.rand.size() << std::endl;
 		os << "\tNumber of RandDouble\t: " << com.rand_double.size() / 2 << std::endl;
 		os << "\tNumber of RandBit\t: " << com.rand_bit.size() << std::endl;
-		os << "\tNumber of RandSum\t: " << com.rand_sum.size() << std::endl;
 		os << "\tBuffer size\t: " << buf_sz << std::endl;
 	}
 	return os;

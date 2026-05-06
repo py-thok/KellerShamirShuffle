@@ -83,7 +83,6 @@ public:
 		ret.cnt_rand /= i;
 		ret.cnt_rand_double /= i;
 		ret.cnt_rand_bit /= i;
-		ret.cnt_rand_sum /= i;
 		for (auto& p : ret.cnt_rand_digit)
 			p.second /= i;
 		return ret;
@@ -102,14 +101,12 @@ public:
 		ar& cnt_rand;
 		ar& cnt_rand_bit;
 		ar& cnt_rand_double;
-		ar& cnt_rand_sum;
 		ar& cnt_round;
 	}
 
 	size_t cnt_rand = 0;
 	size_t cnt_rand_double = 0;
 	size_t cnt_rand_bit = 0;
-	size_t cnt_rand_sum = 0;
 	std::map<int, size_t> cnt_rand_digit;
 
 	/* Descriptors for perm_mat resources; instantiated during prepare(). */
@@ -158,7 +155,6 @@ void mpc_manifest<mpc_int>::parallel(const mpc_manifest& mani) {
 	cnt_rand += mani.cnt_rand;
 	cnt_rand_double += mani.cnt_rand_double;
 	cnt_rand_bit += mani.cnt_rand_bit;
-	cnt_rand_sum += mani.cnt_rand_sum;
 	for (const auto& d : mani.perm_mat_descriptors)
 		perm_mat_descriptors.push_back(d);
 	for (const auto& d : mani.keller_shuffle_descriptors)
@@ -177,7 +173,6 @@ void mpc_manifest<mpc_int>::sum_up(const mpc_manifest& mani) {
 	cnt_rand += mani.cnt_rand;
 	cnt_rand_double += mani.cnt_rand_double;
 	cnt_rand_bit += mani.cnt_rand_bit;
-	cnt_rand_sum += mani.cnt_rand_sum;
 	for (const auto& d : mani.perm_mat_descriptors)
 		perm_mat_descriptors.push_back(d);
 	for (const auto& d : mani.keller_shuffle_descriptors)
@@ -189,7 +184,7 @@ void mpc_manifest<mpc_int>::sum_up(const mpc_manifest& mani) {
 template <typename mpc_int>
 void mpc_manifest<mpc_int>::compute_buffer(int n) {
 	size_t max_sz(0);
-	max_sz = std::max({ max_sz, cnt_rand, cnt_rand_bit, cnt_rand_sum, 2 * cnt_rand_double });
+	max_sz = std::max({ max_sz, cnt_rand, cnt_rand_bit, 2 * cnt_rand_double });
 	cnt_buffer = n * max_sz * sizeof(mpc_int);
 }
 
