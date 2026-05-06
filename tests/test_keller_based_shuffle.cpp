@@ -78,15 +78,60 @@ TEST_F(KellerBasedShuffleTest, PrepareThenShuffle) {
     EXPECT_EQ(sorted_plain, sorted_val);
 }
 
-TEST_F(KellerBasedShuffleTest, MaliciousPathRejectsUntilOnlineChainVerificationExists) {
+TEST_F(KellerBasedShuffleTest, MaliciousPrepareThenShuffle) {
+    const int sz = 8;
+    const int len = 2;
+
+    mpc_comm<mpc_int> malicious_com(*g_env, *g_world, security_model::malicious);
+    std::vector<mpc_int> plain(sz * len);
+    if (malicious_com.me == 0) {
+        for (int i = 0; i < sz * len; ++i) {
+            plain[i] = static_cast<int>(i + 1);
+        }
+    }
+    mpi::broadcast(malicious_com.world, plain.data(), sz * len, 0);
+
+    mpc_manifest<mpc_int> mani(security_model::malicious);
+    keller_based_our_shuffle(malicious_com, sz, &mani, len);
+    EXPECT_EQ(mani.security, security_model::malicious);
+    malicious_com.prepare(mani, false, false);
+
+    vectors<mpc_int> val(sz, len);
+    for (int i = 0; i < sz; ++i) {
+        for (int j = 0; j < len; ++j) {
+            val[i][j] = plain[i * len + j];
+        }
+    }
+    malicious_com.share(0, val.data(), sz * len);
+
+    keller_based_our_shuffle(malicious_com, val, sz);
+    malicious_com.recon(val.data(), sz * len);
+
+    std::vector<mpc_int> sorted_plain(plain.begin(), plain.end());
+    std::vector<mpc_int> sorted_val(val.size());
+    for (size_t i = 0; i < val.size(); ++i) {
+        sorted_val[i] = val.data()[i];
+    }
+    std::sort(sorted_plain.begin(), sorted_plain.end());
+    std::sort(sorted_val.begin(), sorted_val.end());
+    EXPECT_EQ(sorted_plain, sorted_val);
+}
+
+TEST_F(KellerBasedShuffleTest, MaliciousDetectsCorruptedPartialVerificationDigest) {
     const int sz = 8;
     const int len = 1;
 
     mpc_comm<mpc_int> malicious_com(*g_env, *g_world, security_model::malicious);
-    mpc_manifest<mpc_int> mani;
+    mpc_manifest<mpc_int> mani(security_model::malicious);
     keller_based_our_shuffle(malicious_com, sz, &mani, len);
-    EXPECT_EQ(mani.security, security_model::malicious);
     malicious_com.prepare(mani, false, false);
+
+    auto& pool = keller_based_shuffle_detail::get_pool<mpc_int>(&malicious_com);
+    auto key = std::make_pair(sz, len);
+    ASSERT_FALSE(pool[key].empty());
+    if (malicious_com.me == 0) {
+        pool[key].front().d[1][0] += mpc_int(1);
+    }
 
     vectors<mpc_int> val(sz, len);
     for (int i = 0; i < sz; ++i) {
@@ -94,7 +139,7 @@ TEST_F(KellerBasedShuffleTest, MaliciousPathRejectsUntilOnlineChainVerificationE
     }
     malicious_com.share(0, val.data(), sz * len);
 
-    EXPECT_THROW(keller_based_our_shuffle(malicious_com, val, sz), std::logic_error);
+    EXPECT_THROW(keller_based_our_shuffle(malicious_com, val, sz), std::runtime_error);
 }
 
 int main(int argc, char* argv[]) {

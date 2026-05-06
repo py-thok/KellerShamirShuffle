@@ -137,7 +137,7 @@ mpiexec -n 5 ./benchmark_shuffle --protocol keller_based_our_shuffle --security 
 ```
 
 Protocols commonly used for benchmarking: `keller_shuffle`, `keller_based_our_shuffle`.
-The malicious `keller_based_our_shuffle` entry currently exists for test separation but rejects execution until online-chain verification is implemented.
+The malicious `keller_based_our_shuffle` entry runs the separate malicious shuffle path with pair-chain verification.
 
 ---
 
@@ -152,7 +152,7 @@ Requires GTest. Runs unit tests for MPC primitives and shuffle protocols.
 
 ## Security Note
 
-The current implementation is still only `semi-honest`.
+The default benchmark path is `semi_honest`. The `keller_based_our_shuffle` protocol also has an experimental `malicious` path with online-chain verification.
 
 - Benchmark results are intended for protocol performance evaluation.
-- The repository should not be treated as a malicious-secure implementation.
+- The repository has not undergone a formal malicious-security audit.
