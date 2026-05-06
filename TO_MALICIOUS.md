@@ -79,6 +79,13 @@ Malicious mode must eventually provide:
   prepared resources.
 - Deterministic abort behavior when verification fails.
 
+The basic MPC primitives must remain linear in the number of parties. In
+particular, multiplication must preserve `O(n)` offline complexity and `O(n)`
+online complexity. A malicious-secure primitive implementation that relies on
+`O(n^2)` party-to-party work is not acceptable for this project unless it is
+explicitly isolated as a temporary experimental baseline and not used by the
+main malicious protocol path.
+
 ## Protocol Layer
 
 Do not silently redefine existing semi-honest protocol names as malicious.
@@ -136,6 +143,8 @@ A feature is complete only when:
 - The implementation is finished.
 - Tests covering the feature are added or updated.
 - The relevant test target passes.
+- The implementation preserves the required asymptotic complexity, especially
+  `O(n)` offline and online complexity for multiplication.
 - The result is committed after passing tests.
 
 This rule applies to primitive changes, protocol changes, manifest/resource
