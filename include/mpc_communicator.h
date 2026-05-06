@@ -215,6 +215,7 @@ protected:
 	void reduce_malicious(mpc_int val[], size_t sz, mpc_manifest<mpc_int>* mani = nullptr);
 	mpc_int mul_malicious(const mpc_int& v1, const mpc_int& v2, mpc_manifest<mpc_int>* mani = nullptr);
 	void mul_malicious(const mpc_int v1[], const mpc_int v2[], mpc_int res[], size_t sz, mpc_manifest<mpc_int>* mani = nullptr);
+	void verify_rand_double_malicious(const mpc_int pairs[], size_t sz, mpc_manifest<mpc_int>* mani = nullptr);
 	bool reconstruct_checked(const std::vector<int>& share_ids,
 		const std::vector<mpc_int*>& shares, mpc_int res[], size_t sz) const;
 	bool reconstruct_checked(const std::vector<int>& share_ids,

@@ -37,6 +37,16 @@ protected:
     std::unique_ptr<mpc_comm<mpc_int>> com;
 };
 
+class ExposedMpcComm : public mpc_comm<mpc_int> {
+public:
+    using mpc_comm<mpc_int>::mpc_comm;
+
+    void corrupt_latest_rand_double_share() {
+        ASSERT_FALSE(rand_double.empty());
+        rand_double.back() += 1;
+    }
+};
+
 TEST(MpcManifestTest, DefaultsToSemiHonestSecurity) {
     mpc_manifest<mpc_int> mani;
     EXPECT_EQ(mani.security, security_model::semi_honest);
@@ -173,6 +183,20 @@ TEST_F(MpcCommunicatorTest, MaliciousReduceDetectsInconsistentDegreeTwoShares) {
     if (malicious_com.me == 2) {
         product += 1;
     }
+    EXPECT_THROW(malicious_com.reduce(&product, 1), std::runtime_error);
+}
+
+TEST_F(MpcCommunicatorTest, MaliciousReduceDetectsInconsistentRandDouble) {
+    ExposedMpcComm malicious_com(*g_env, *g_world, security_model::malicious);
+    mpc_int lhs = 6;
+    mpc_int rhs = 7;
+    malicious_com.share(0, lhs);
+    malicious_com.share(1, rhs);
+    malicious_com.prepare_rand_double(1);
+    if (malicious_com.me == 2) {
+        malicious_com.corrupt_latest_rand_double_share();
+    }
+    mpc_int product = lhs * rhs;
     EXPECT_THROW(malicious_com.reduce(&product, 1), std::runtime_error);
 }
 

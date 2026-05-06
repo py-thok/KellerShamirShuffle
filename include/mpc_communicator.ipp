@@ -1220,6 +1220,7 @@ void mpc_comm<mpc_int>::reduce_malicious(mpc_int val[], size_t sz, mpc_manifest<
 	RECORD;
 	std::vector<mpc_int> tmp_dou(sz * 2, 0);
 	fetch_rand_double(sz, tmp_dou.data(), mani);
+	verify_rand_double_malicious(tmp_dou.data(), sz, mani);
 	if (mani) {
 		recon2(val, sz, mani);
 		return;
@@ -1231,6 +1232,35 @@ void mpc_comm<mpc_int>::reduce_malicious(mpc_int val[], size_t sz, mpc_manifest<
 	recon2(val, sz, mani);
 	for (size_t i(0); i != sz; ++i) {
 		val[i] -= (pdou + i).one();
+	}
+}
+
+template<typename mpc_int>
+void mpc_comm<mpc_int>::verify_rand_double_malicious(const mpc_int pairs[], size_t sz, mpc_manifest<mpc_int>* mani)
+{
+	RECORD;
+	if (sz == 0) return;
+
+	mpc_int alpha = 17;
+	if (!mani) {
+		if (me == 0) {
+			alpha = rand_uniform(mpc_int(), eng);
+			if (alpha.is_zero()) alpha = 17;
+		}
+		broadcast(alpha, 0, mani);
+	} else {
+		broadcast(alpha, 0, mani);
+	}
+
+	mpc_int challenge = 1;
+	mpc_int check = 0;
+	for (size_t i(0); i != sz; ++i) {
+		check += challenge * (pairs[i << 1 | 1] - pairs[i << 1]);
+		challenge *= alpha;
+	}
+	recon2(check, mani);
+	if (!mani && check.nonzero()) {
+		throw std::runtime_error("malicious rand_double: inconsistent degree-t/degree-2t pair");
 	}
 }
 
