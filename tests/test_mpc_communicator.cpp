@@ -91,11 +91,15 @@ TEST_F(MpcCommunicatorTest, PrepareRejectsSecurityMismatch) {
     EXPECT_THROW(com->prepare(mani, false, false), std::runtime_error);
 }
 
-TEST_F(MpcCommunicatorTest, MaliciousSubsetReconAbortsUntilImplemented) {
+TEST_F(MpcCommunicatorTest, MaliciousSubsetRecon) {
     mpc_comm<mpc_int> malicious_com(*g_env, *g_world, security_model::malicious);
-    std::vector<mpc_int> vals = {1, 2};
+    std::vector<mpc_int> vals = {1, 2, 3, 4, 5, 6};
+    malicious_com.share(0, vals.data(), vals.size());
     std::vector<int> who = {0, 1, 2};
-    EXPECT_THROW(malicious_com.recon(who, vals.data(), vals.size()), std::logic_error);
+    malicious_com.recon(who, vals.data(), vals.size());
+    for (size_t i = 0; i != vals.size(); ++i) {
+        EXPECT_EQ(vals[i], static_cast<int>(i + 1));
+    }
 }
 
 TEST_F(MpcCommunicatorTest, MaliciousShareReconSingle) {

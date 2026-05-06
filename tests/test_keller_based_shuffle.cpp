@@ -142,6 +142,56 @@ TEST_F(KellerBasedShuffleTest, MaliciousDetectsCorruptedPartialVerificationDiges
     EXPECT_THROW(keller_based_our_shuffle(malicious_com, val, sz), std::runtime_error);
 }
 
+TEST_F(KellerBasedShuffleTest, MaliciousDetectsCorruptedOpenedZ) {
+    const int sz = 8;
+    const int len = 1;
+
+    mpc_comm<mpc_int> malicious_com(*g_env, *g_world, security_model::malicious);
+    mpc_manifest<mpc_int> mani(security_model::malicious);
+    keller_based_our_shuffle(malicious_com, sz, &mani, len);
+    malicious_com.prepare(mani, false, false);
+
+    auto& pool = keller_based_shuffle_detail::get_pool<mpc_int>(&malicious_com);
+    auto key = std::make_pair(sz, len);
+    ASSERT_FALSE(pool[key].empty());
+    if (malicious_com.me == 1) {
+        pool[key].front().local_z.at(0) += mpc_int(1);
+    }
+
+    vectors<mpc_int> val(sz, len);
+    for (int i = 0; i < sz; ++i) {
+        val[i][0] = static_cast<int>(i + 1);
+    }
+    malicious_com.share(0, val.data(), sz * len);
+
+    EXPECT_THROW(keller_based_our_shuffle(malicious_com, val, sz), std::runtime_error);
+}
+
+TEST_F(KellerBasedShuffleTest, MaliciousDetectsCorruptedFinalVerificationMask) {
+    const int sz = 8;
+    const int len = 1;
+
+    mpc_comm<mpc_int> malicious_com(*g_env, *g_world, security_model::malicious);
+    mpc_manifest<mpc_int> mani(security_model::malicious);
+    keller_based_our_shuffle(malicious_com, sz, &mani, len);
+    malicious_com.prepare(mani, false, false);
+
+    auto& pool = keller_based_shuffle_detail::get_pool<mpc_int>(&malicious_com);
+    auto key = std::make_pair(sz, len);
+    ASSERT_FALSE(pool[key].empty());
+    if (malicious_com.me == 0) {
+        pool[key].front().pi_last_rprime_last.at(0) += mpc_int(1);
+    }
+
+    vectors<mpc_int> val(sz, len);
+    for (int i = 0; i < sz; ++i) {
+        val[i][0] = static_cast<int>(i + 1);
+    }
+    malicious_com.share(0, val.data(), sz * len);
+
+    EXPECT_THROW(keller_based_our_shuffle(malicious_com, val, sz), std::runtime_error);
+}
+
 TEST_F(KellerBasedShuffleTest, MaliciousDetectsNonBitKellerSwitch) {
     const int sz = 8;
     const int len = 1;

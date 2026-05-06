@@ -184,6 +184,7 @@ protected:
 	void recon_malicious(mpc_int val[], size_t sz, mpc_manifest<mpc_int>* mani = nullptr);
 	void recon_malicious(int who, mpc_int val[], size_t sz, mpc_manifest<mpc_int>* mani = nullptr);
 	void recon_malicious(std::vector<mpc_int>& val, size_t sz, mpc_manifest<mpc_int>* mani = nullptr);
+	void recon_malicious(const std::vector<int>& who, mpc_int val[], size_t sz, mpc_manifest<mpc_int>* mani = nullptr);
 	void recon_malicious(vectors<mpc_int>& vec, mpc_manifest<mpc_int>* mani = nullptr);
 	void recon2_malicious(mpc_int& val, mpc_manifest<mpc_int>* mani = nullptr);
 	void recon2_malicious(mpc_int val[], size_t sz, mpc_manifest<mpc_int>* mani = nullptr);

@@ -183,13 +183,129 @@ void mpc_comm<mpc_int>::share_semi_honest(int who, std::vector<mpc_int>& val, si
 template<typename mpc_int>
 void mpc_comm<mpc_int>::share_malicious(int who, mpc_int& val, mpc_manifest<mpc_int>* mani)
 {
-	share_semi_honest(who, val, mani);
+	share_malicious(who, &val, 1, mani);
 }
 
 template<typename mpc_int>
 void mpc_comm<mpc_int>::share_malicious(int who, mpc_int val[], size_t sz, mpc_manifest<mpc_int>* mani)
 {
-	share_semi_honest(who, val, sz, mani);
+	RECORD;
+	if (sz == 0) return;
+	if (mani) {
+		mani->cnt_round += static_cast<size_t>(n + 2);
+		if (who == me) {
+			mani->cnt_comm += static_cast<size_t>(n - 1) * 2 * (thres + 1) * sz * sizeof(mpc_int);
+		}
+		mani->cnt_comm += static_cast<size_t>(n - 1) * 2 * sz * sizeof(mpc_int);
+		mani->cnt_comm += static_cast<size_t>(n - 1) * sizeof(mpc_int);
+		return;
+	}
+	runtime_mani->cnt_round += static_cast<size_t>(n + 2);
+	const int deg = thres;
+	const size_t coeff_count = static_cast<size_t>(deg + 1) * sz;
+	std::vector<mpc_int> f_coeff(coeff_count), g_coeff(coeff_count);
+
+	// Bivariate VSS-style input sharing: party i receives F(i,y) and F(x,i),
+	// then pairwise checks F(i,j) == F(j,i) without revealing all shares.
+	auto coeff_at = [sz](std::vector<mpc_int>& coeff, int degree, size_t item) -> mpc_int& {
+		return coeff[static_cast<size_t>(degree) * sz + item];
+	};
+	auto coeff_at_const = [sz](const std::vector<mpc_int>& coeff, int degree, size_t item) -> const mpc_int& {
+		return coeff[static_cast<size_t>(degree) * sz + item];
+	};
+	auto eval_coeff = [&](const std::vector<mpc_int>& coeff, int x, size_t item) {
+		mpc_int ret = 0;
+		for (int d = deg; d >= 0; --d) {
+			ret = ret * mpc_int(x) + coeff_at_const(coeff, d, item);
+		}
+		return ret;
+	};
+
+	if (who == me) {
+		const size_t matrix_stride = static_cast<size_t>(deg + 1) * (deg + 1);
+		std::vector<mpc_int> coeff_matrix(sz * matrix_stride);
+		for (size_t item = 0; item != sz; ++item) {
+			for (int xdeg = 0; xdeg <= deg; ++xdeg) {
+				for (int ydeg = 0; ydeg <= deg; ++ydeg) {
+					size_t pos = item * matrix_stride + static_cast<size_t>(xdeg) * (deg + 1) + ydeg;
+					coeff_matrix[pos] = (xdeg == 0 && ydeg == 0) ? val[item] : rand_uniform(mpc_int(), eng);
+				}
+			}
+		}
+		std::vector<mpc_int> package(2 * coeff_count);
+		for (int party = 0; party != n; ++party) {
+			int x = party + 1;
+			for (size_t item = 0; item != sz; ++item) {
+				for (int ydeg = 0; ydeg <= deg; ++ydeg) {
+					mpc_int acc = 0;
+					for (int xdeg = deg; xdeg >= 0; --xdeg) {
+						size_t pos = item * matrix_stride + static_cast<size_t>(xdeg) * (deg + 1) + ydeg;
+						acc = acc * mpc_int(x) + coeff_matrix[pos];
+					}
+					package[static_cast<size_t>(ydeg) * sz + item] = acc;
+				}
+				for (int xdeg = 0; xdeg <= deg; ++xdeg) {
+					mpc_int acc = 0;
+					for (int ydeg = deg; ydeg >= 0; --ydeg) {
+						size_t pos = item * matrix_stride + static_cast<size_t>(xdeg) * (deg + 1) + ydeg;
+						acc = acc * mpc_int(x) + coeff_matrix[pos];
+					}
+					package[coeff_count + static_cast<size_t>(xdeg) * sz + item] = acc;
+				}
+			}
+			if (party == me) {
+				std::copy_n(package.data(), coeff_count, f_coeff.data());
+				std::copy_n(package.data() + coeff_count, coeff_count, g_coeff.data());
+			} else {
+				send(party, 0, package.data(), package.size(), mani);
+			}
+		}
+	} else {
+		std::vector<mpc_int> package(2 * coeff_count);
+		recv(who, 0, package.data(), package.size(), mani);
+		std::copy_n(package.data(), coeff_count, f_coeff.data());
+		std::copy_n(package.data() + coeff_count, coeff_count, g_coeff.data());
+	}
+
+	std::vector<mpi::request> req;
+	std::vector<std::vector<mpc_int>> send_buf(n), recv_buf(n);
+	for (int party = 0; party != n; ++party) {
+		if (party == me) continue;
+		send_buf[party].resize(2 * sz);
+		for (size_t item = 0; item != sz; ++item) {
+			send_buf[party][item] = eval_coeff(f_coeff, party + 1, item);
+			send_buf[party][sz + item] = eval_coeff(g_coeff, party + 1, item);
+		}
+		isend(req, party, 0, send_buf[party].data(), send_buf[party].size(), mani);
+	}
+	bool local_ok = true;
+	for (int party = 0; party != n; ++party) {
+		if (party == me) continue;
+		recv_buf[party].resize(2 * sz);
+		recv(party, 0, recv_buf[party].data(), recv_buf[party].size(), mani);
+		for (size_t item = 0; item != sz; ++item) {
+			if (recv_buf[party][item] != eval_coeff(g_coeff, party + 1, item)) {
+				local_ok = false;
+			}
+			if (recv_buf[party][sz + item] != eval_coeff(f_coeff, party + 1, item)) {
+				local_ok = false;
+			}
+		}
+	}
+	mpi::wait_all(req.begin(), req.end());
+	for (int party = 0; party != n; ++party) {
+		mpc_int ok = (party == me && local_ok) ? mpc_int(1) : mpc_int(0);
+		broadcast(ok, party, mani);
+		if (ok.is_zero()) {
+			local_ok = false;
+		}
+	}
+	if (!local_ok) {
+		throw std::runtime_error("malicious share: inconsistent dealer shares");
+	}
+	for (size_t item = 0; item != sz; ++item) {
+		val[item] = coeff_at(f_coeff, 0, item);
+	}
 }
 
 template<typename mpc_int>
@@ -414,7 +530,8 @@ inline void mpc_comm<mpc_int>::recon(const std::vector<int>& who, mpc_int val[],
 	size_t sz, mpc_manifest<mpc_int>* mani)
 {
 	if (is_malicious()) {
-		throw_malicious_unimplemented("recon_with_subset");
+		recon_malicious(who, val, sz, mani);
+		return;
 	}
 	recon_semi_honest(who, val, sz, mani);
 }
@@ -560,6 +677,21 @@ template<typename mpc_int>
 void mpc_comm<mpc_int>::recon_malicious(std::vector<mpc_int>& val, size_t sz, mpc_manifest<mpc_int>* mani)
 {
 	recon_malicious(val.data(), sz, mani);
+}
+
+template<typename mpc_int>
+void mpc_comm<mpc_int>::recon_malicious(const std::vector<int>& who, mpc_int val[],
+	size_t sz, mpc_manifest<mpc_int>* mani)
+{
+	RECORD;
+	if (who.size() <= thres) {
+		throw std::runtime_error("malicious recon_with_subset: too few parties");
+	}
+	size_t seglen(sz / who.size());
+	for (size_t iwho(0); iwho != who.size(); ++iwho) {
+		size_t begin(iwho * seglen), end(iwho == who.size() - 1 ? sz : begin + seglen);
+		recon_malicious(who[iwho], val + begin, end - begin, mani);
+	}
 }
 
 template<typename mpc_int>
