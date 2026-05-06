@@ -206,10 +206,20 @@ protected:
 	void recon_malicious(int who, mpc_int val[], size_t sz, mpc_manifest<mpc_int>* mani = nullptr);
 	void recon_malicious(std::vector<mpc_int>& val, size_t sz, mpc_manifest<mpc_int>* mani = nullptr);
 	void recon_malicious(vectors<mpc_int>& vec, mpc_manifest<mpc_int>* mani = nullptr);
+	void recon2_malicious(mpc_int& val, mpc_manifest<mpc_int>* mani = nullptr);
+	void recon2_malicious(mpc_int val[], size_t sz, mpc_manifest<mpc_int>* mani = nullptr);
+	void recon2_malicious(int who, mpc_int val[], size_t sz, mpc_manifest<mpc_int>* mani = nullptr);
+	void recon2_malicious(std::vector<mpc_int>& val, size_t sz, mpc_manifest<mpc_int>* mani = nullptr);
 	void recon_for_malicious(int who, mpc_int& val, mpc_manifest<mpc_int>* mani = nullptr);
 	void recon_for_malicious(int who, mpc_int val[], size_t sz, mpc_manifest<mpc_int>* mani = nullptr);
+	void reduce_malicious(mpc_int val[], size_t sz, mpc_manifest<mpc_int>* mani = nullptr);
+	mpc_int mul_malicious(const mpc_int& v1, const mpc_int& v2, mpc_manifest<mpc_int>* mani = nullptr);
+	void mul_malicious(const mpc_int v1[], const mpc_int v2[], mpc_int res[], size_t sz, mpc_manifest<mpc_int>* mani = nullptr);
 	bool reconstruct_checked(const std::vector<int>& share_ids,
 		const std::vector<mpc_int*>& shares, mpc_int res[], size_t sz) const;
+	bool reconstruct_checked(const std::vector<int>& share_ids,
+		const std::vector<mpc_int*>& shares, mpc_int res[], size_t sz,
+		int degree, const shamir_secret_share<mpc_int>& sharing) const;
 
 	// As the name suggests, it will never shrink the size of buf.
 	void expand_buffer(size_t sz, mpc_manifest<mpc_int>* mani = nullptr);

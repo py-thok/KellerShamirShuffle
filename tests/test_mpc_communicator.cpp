@@ -88,11 +88,7 @@ TEST_F(MpcCommunicatorTest, MaliciousPrimitiveDispatchAbortsUntilImplemented) {
     std::vector<mpc_int> rhs = {5, 6};
     std::vector<mpc_int> out(2);
 
-    EXPECT_THROW(malicious_com.mul(lhs[0], rhs[0]), std::logic_error);
-    EXPECT_THROW(malicious_com.mul(lhs.data(), rhs.data(), out.data(), out.size()), std::logic_error);
-    EXPECT_THROW(malicious_com.reduce(out.data(), out.size()), std::logic_error);
     EXPECT_THROW(malicious_com.prepare_rand(1), std::logic_error);
-    EXPECT_THROW(malicious_com.prepare_rand_double(1), std::logic_error);
     EXPECT_THROW(malicious_com.prepare_rand_bit(1), std::logic_error);
     EXPECT_THROW(malicious_com.prepare_rand_sum(1, LAMBDA), std::logic_error);
     EXPECT_THROW(malicious_com.prepare_rand_inv(1), std::logic_error);
@@ -137,6 +133,47 @@ TEST_F(MpcCommunicatorTest, MaliciousReconDetectsInconsistentShares) {
         secret += 1;
     }
     EXPECT_THROW(malicious_com.recon(secret), std::runtime_error);
+}
+
+TEST_F(MpcCommunicatorTest, MaliciousMulSingle) {
+    mpc_comm<mpc_int> malicious_com(*g_env, *g_world, security_model::malicious);
+    mpc_int lhs = 6;
+    mpc_int rhs = 7;
+    malicious_com.share(0, lhs);
+    malicious_com.share(1, rhs);
+    mpc_int product = malicious_com.mul(lhs, rhs);
+    malicious_com.recon(product);
+    EXPECT_EQ(product, 42);
+}
+
+TEST_F(MpcCommunicatorTest, MaliciousMulArray) {
+    mpc_comm<mpc_int> malicious_com(*g_env, *g_world, security_model::malicious);
+    std::vector<mpc_int> lhs = {1, 2, 3, 4};
+    std::vector<mpc_int> rhs = {5, 6, 7, 8};
+    std::vector<mpc_int> product(lhs.size());
+    malicious_com.share(0, lhs.data(), lhs.size());
+    malicious_com.share(1, rhs.data(), rhs.size());
+    malicious_com.mul(lhs.data(), rhs.data(), product.data(), product.size());
+    malicious_com.recon(product.data(), product.size());
+    for (size_t i = 0; i != product.size(); ++i) {
+        EXPECT_EQ(product[i], static_cast<int>((i + 1) * (i + 5)));
+    }
+}
+
+TEST_F(MpcCommunicatorTest, MaliciousReduceDetectsInconsistentDegreeTwoShares) {
+    mpc_comm<mpc_int> malicious_com(*g_env, *g_world, security_model::malicious);
+    if (malicious_com.n <= malicious_com.mul_thres + 1) {
+        GTEST_SKIP() << "degree-2t opening has no redundant shares at this party count";
+    }
+    mpc_int lhs = 6;
+    mpc_int rhs = 7;
+    malicious_com.share(0, lhs);
+    malicious_com.share(1, rhs);
+    mpc_int product = lhs * rhs;
+    if (malicious_com.me == 2) {
+        product += 1;
+    }
+    EXPECT_THROW(malicious_com.reduce(&product, 1), std::runtime_error);
 }
 
 // --- Share & Recon (Shamir) ---

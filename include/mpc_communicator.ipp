@@ -32,20 +32,28 @@ template<typename mpc_int>
 bool mpc_comm<mpc_int>::reconstruct_checked(const std::vector<int>& share_ids,
 	const std::vector<mpc_int*>& shares, mpc_int res[], size_t sz) const
 {
+	return reconstruct_checked(share_ids, shares, res, sz, thres, sss);
+}
+
+template<typename mpc_int>
+bool mpc_comm<mpc_int>::reconstruct_checked(const std::vector<int>& share_ids,
+	const std::vector<mpc_int*>& shares, mpc_int res[], size_t sz,
+	int degree, const shamir_secret_share<mpc_int>& sharing) const
+{
 	if (share_ids.size() != shares.size() ||
-		share_ids.size() < static_cast<size_t>(thres + 1)) {
+		share_ids.size() < static_cast<size_t>(degree + 1)) {
 		return false;
 	}
-	std::vector<int> basis_ids(share_ids.begin(), share_ids.begin() + thres + 1);
-	std::vector<mpc_int*> basis_shares(shares.begin(), shares.begin() + thres + 1);
-	sss.reconstruct(basis_ids, basis_shares, res, static_cast<int>(sz));
+	std::vector<int> basis_ids(share_ids.begin(), share_ids.begin() + degree + 1);
+	std::vector<mpc_int*> basis_shares(shares.begin(), shares.begin() + degree + 1);
+	sharing.reconstruct(basis_ids, basis_shares, res, static_cast<int>(sz));
 
 	std::vector<mpc_int> expected(sz);
-	for (size_t idx = thres + 1; idx != share_ids.size(); ++idx) {
+	for (size_t idx = degree + 1; idx != share_ids.size(); ++idx) {
 		std::fill(expected.begin(), expected.end(), mpc_int(0));
-		for (int basis = 0; basis <= thres; ++basis) {
+		for (int basis = 0; basis <= degree; ++basis) {
 			mpc_int coeff = 1;
-			for (int other = 0; other <= thres; ++other) {
+			for (int other = 0; other <= degree; ++other) {
 				if (basis == other) continue;
 				coeff *= (mpc_int(share_ids[idx]) - mpc_int(basis_ids[other])) /
 					(mpc_int(basis_ids[basis]) - mpc_int(basis_ids[other]));
@@ -563,6 +571,10 @@ void mpc_comm<mpc_int>::recon_malicious(vectors<mpc_int>& vec, mpc_manifest<mpc_
 
 template<typename mpc_int>
 void mpc_comm<mpc_int>::recon2(mpc_int& val, mpc_manifest<mpc_int>* mani) {
+	if (is_malicious()) {
+		recon2_malicious(val, mani);
+		return;
+	}
 	RECORD;
 	if (mani) {
 		mani->cnt_round += 2;
@@ -592,6 +604,10 @@ void mpc_comm<mpc_int>::recon2(mpc_int& val, mpc_manifest<mpc_int>* mani) {
 
 template<typename mpc_int>
 void mpc_comm<mpc_int>::recon2(mpc_int val[], size_t sz, mpc_manifest<mpc_int>* mani) {
+	if (is_malicious()) {
+		recon2_malicious(val, sz, mani);
+		return;
+	}
 	RECORD;
 	expand_buffer(sz, mani);
 	int seglen(sz / n);
@@ -642,8 +658,84 @@ void mpc_comm<mpc_int>::recon2(mpc_int val[], size_t sz, mpc_manifest<mpc_int>* 
 
 template<typename mpc_int>
 void mpc_comm<mpc_int>::recon2(std::vector<mpc_int>& val, size_t sz, mpc_manifest<mpc_int>* mani) {
+	if (is_malicious()) {
+		recon2_malicious(val, sz, mani);
+		return;
+	}
 	RECORD;
 	recon2(&val[0], sz, mani);
+}
+
+template<typename mpc_int>
+void mpc_comm<mpc_int>::recon2_malicious(mpc_int& val, mpc_manifest<mpc_int>* mani)
+{
+	int opener = who_com;
+	std::vector<mpc_int> tmp(1, val);
+	recon2_malicious(opener, tmp.data(), tmp.size(), mani);
+	val = tmp[0];
+	if (++who_com == n) who_com = 0;
+}
+
+template<typename mpc_int>
+void mpc_comm<mpc_int>::recon2_malicious(mpc_int val[], size_t sz, mpc_manifest<mpc_int>* mani)
+{
+	RECORD;
+	size_t seglen(sz / n);
+	for (int who(0); who != n; ++who) {
+		size_t begin(who * seglen), end(who == n - 1 ? sz : begin + seglen);
+		recon2_malicious(who, val + begin, end - begin, mani);
+	}
+}
+
+template<typename mpc_int>
+void mpc_comm<mpc_int>::recon2_malicious(int who, mpc_int val[], size_t sz, mpc_manifest<mpc_int>* mani)
+{
+	RECORD;
+	expand_buffer(sz, mani);
+	if (mani) {
+		mani->cnt_round += 2;
+		return;
+	}
+	runtime_mani->cnt_round += 2;
+
+	if (who != me) {
+		send(who, 0, val, sz, mani);
+	} else {
+		std::copy_n(val, sz, buf[me].data());
+		for (int fr(0); fr != n; ++fr) {
+			if (fr == me) continue;
+			recv(fr, 0, buf[fr].data(), sz, mani);
+		}
+		std::vector<int> share_ids;
+		std::vector<mpc_int*> shares;
+		share_ids.reserve(n);
+		shares.reserve(n);
+		for (int fr(0); fr != n; ++fr) {
+			share_ids.push_back(fr + 1);
+			shares.push_back(buf[fr].data());
+		}
+		mpc_int ok = reconstruct_checked(share_ids, shares, val, sz, mul_thres, sss2) ?
+			mpc_int(1) : mpc_int(0);
+		broadcast(ok, who, mani);
+		if (ok.is_zero()) {
+			throw std::runtime_error("malicious recon2: inconsistent shares");
+		}
+		broadcast(val, sz, who, mani);
+		return;
+	}
+
+	mpc_int ok;
+	broadcast(ok, who, mani);
+	if (ok.is_zero()) {
+		throw std::runtime_error("malicious recon2: inconsistent shares");
+	}
+	broadcast(val, sz, who, mani);
+}
+
+template<typename mpc_int>
+void mpc_comm<mpc_int>::recon2_malicious(std::vector<mpc_int>& val, size_t sz, mpc_manifest<mpc_int>* mani)
+{
+	recon2_malicious(val.data(), sz, mani);
 }
 
 template<typename mpc_int>
@@ -1096,7 +1188,8 @@ template<typename mpc_int>
 void mpc_comm<mpc_int>::reduce(mpc_int val[], size_t sz, mpc_manifest<mpc_int>* mani)
 {
 	if (is_malicious()) {
-		throw_malicious_unimplemented("reduce");
+		reduce_malicious(val, sz, mani);
+		return;
 	}
 	reduce_semi_honest(val, sz, mani);
 }
@@ -1122,9 +1215,29 @@ void mpc_comm<mpc_int>::reduce_semi_honest(mpc_int val[], size_t sz, mpc_manifes
 }
 
 template<typename mpc_int>
+void mpc_comm<mpc_int>::reduce_malicious(mpc_int val[], size_t sz, mpc_manifest<mpc_int>* mani)
+{
+	RECORD;
+	std::vector<mpc_int> tmp_dou(sz * 2, 0);
+	fetch_rand_double(sz, tmp_dou.data(), mani);
+	if (mani) {
+		recon2(val, sz, mani);
+		return;
+	}
+	iterator_double pdou = tmp_dou.data();
+	for (size_t i(0); i != sz; ++i) {
+		val[i] += (pdou + i).two();
+	}
+	recon2(val, sz, mani);
+	for (size_t i(0); i != sz; ++i) {
+		val[i] -= (pdou + i).one();
+	}
+}
+
+template<typename mpc_int>
 mpc_int mpc_comm<mpc_int>::mul(const mpc_int& v1, const mpc_int& v2, mpc_manifest<mpc_int>* mani) {
 	if (is_malicious()) {
-		throw_malicious_unimplemented("mul");
+		return mul_malicious(v1, v2, mani);
 	}
 	return mul_semi_honest(v1, v2, mani);
 }
@@ -1165,9 +1278,27 @@ template<typename mpc_int>
 void mpc_comm<mpc_int>::mul(const mpc_int v1[], const mpc_int v2[], mpc_int res[], size_t sz, mpc_manifest<mpc_int>* mani)
 {
 	if (is_malicious()) {
-		throw_malicious_unimplemented("mul");
+		mul_malicious(v1, v2, res, sz, mani);
+		return;
 	}
 	mul_semi_honest(v1, v2, res, sz, mani);
+}
+
+template<typename mpc_int>
+mpc_int mpc_comm<mpc_int>::mul_malicious(const mpc_int& v1, const mpc_int& v2, mpc_manifest<mpc_int>* mani)
+{
+	mpc_int ret = v1 * v2;
+	reduce_malicious(&ret, 1, mani);
+	return ret;
+}
+
+template<typename mpc_int>
+void mpc_comm<mpc_int>::mul_malicious(const mpc_int v1[], const mpc_int v2[], mpc_int res[], size_t sz, mpc_manifest<mpc_int>* mani)
+{
+	for (size_t i(0); i != sz && !mani; ++i) {
+		res[i] = v1[i] * v2[i];
+	}
+	reduce_malicious(res, sz, mani);
 }
 
 template<typename mpc_int>
@@ -1397,9 +1528,6 @@ void mpc_comm<mpc_int>::prepare_rand(int who, size_t sz, mpc_manifest<mpc_int>* 
 template<typename mpc_int>
 void mpc_comm<mpc_int>::prepare_rand_double(size_t sz, mpc_manifest<mpc_int>* mani) {
 	RECORD;
-	if (is_malicious()) {
-		throw_malicious_unimplemented("prepare_rand_double");
-	}
 	if (sz == 0) return;
 	expand_buffer(2 * sz, mani);
 	size_t seglen(sz / n);
