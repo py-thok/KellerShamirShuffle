@@ -18,12 +18,11 @@ const bool DEBUG_MPC_COMM = false;
 /*
 * In case of real execution, ALLOW_AUTO_FIX should be defined as true.
 * This micro allows mpc_comm.prepare_rand_xxx to fetch extra random bits when needed.
-* Since, e.g. prepare_rand_inv and prepare_rand_bit has negligible probability (1/mod) to fail.
+* Since, e.g. prepare_rand_bit has negligible probability (1/mod) to fail.
 */
 #define ALLOW_AUTO_FIX true
 
 
-const int MAXLEN_SELVEC(20);
 const int LAMBDA(40);
 
 //typedef field_int_128 mpc_int;
@@ -32,4 +31,3 @@ const int LAMBDA(40);
 const int num_test(1);
 
 namespace mpi = boost::mpi;
-

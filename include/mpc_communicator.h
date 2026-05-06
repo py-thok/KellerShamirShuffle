@@ -105,16 +105,7 @@ public:
 	mpc_int mul_pub(const mpc_int& v1, const mpc_int& v2, mpc_manifest<mpc_int>* mani = nullptr);
 	void mul_pub(const mpc_int v1[], const mpc_int v2[], mpc_int res[], size_t sz, mpc_manifest<mpc_int>* mani = nullptr);
 
-	/*
-	* Return the inverse of elements.
-	*/
-	mpc_int inv(const mpc_int& v, mpc_manifest<mpc_int>* mani = nullptr);
-	void inv(const mpc_int v[], mpc_int res[], size_t sz, mpc_manifest<mpc_int>* mani = nullptr);
-
 	vectors<mpc_int> demux(vectors<mpc_int> bits, mpc_manifest<mpc_int>* mani = nullptr);
-
-	vectors<mpc_int> select(int len, mpc_int ind, mpc_manifest<mpc_int>* mani = nullptr);
-	vectors<mpc_int> select(int len, const mpc_int ind[], size_t sz, mpc_manifest<mpc_int>* mani = nullptr);
 
 	std::vector<mpc_int> inner_prod(const std::vector<mpc_int*>& v1, const std::vector<mpc_int*>& v2,
 		int len, size_t sz, mpc_manifest<mpc_int>* mani = nullptr);
@@ -128,8 +119,6 @@ public:
 	void prepare_rand_double(size_t sz, mpc_manifest<mpc_int>* mani = nullptr);
 	void prepare_rand_bit(size_t sz, mpc_manifest<mpc_int>* mani = nullptr);
 	void prepare_rand_sum(size_t sz, int lambda, mpc_manifest<mpc_int>* mani = nullptr);
-	void prepare_rand_inv(size_t sz, mpc_manifest<mpc_int>* mani = nullptr);
-	void prepare_rand_selvec(size_t sz, int len, mpc_manifest<mpc_int>* mani = nullptr);
 	void prepare_rand_digit(size_t sz, int base, mpc_manifest<mpc_int>* mani = nullptr);
 
 	mpc_int fetch_rand(mpc_manifest<mpc_int>* mani = nullptr);
@@ -137,10 +126,7 @@ public:
 	std::vector<mpc_int> fetch_rand_double(mpc_manifest<mpc_int>* mani = nullptr);
 	void fetch_rand_double(size_t sz, mpc_int* res, mpc_manifest<mpc_int>* mani = nullptr);
 	void fetch_rand_sum(size_t sz, mpc_int* res, mpc_manifest<mpc_int>* mani = nullptr);
-	void fetch_rand_inv(size_t sz, mpc_int* res, mpc_manifest<mpc_int>* mani = nullptr);
-	void fetch_rand_inv(size_t sz, mpc_int* r1, mpc_int* r2, mpc_manifest<mpc_int>* mani = nullptr);
 	void fetch_rand_bit(size_t sz, mpc_int* res, mpc_manifest<mpc_int>* mani = nullptr);
-	void fetch_rand_selvec(size_t sz, int len, mpc_int* res, mpc_int* ind, mpc_manifest<mpc_int>* mani = nullptr);
 	void fetch_rand_digit(size_t sz, int base, mpc_int* res, mpc_manifest<mpc_int>* mani = nullptr);
 
 	void clear_run_mani();
@@ -157,7 +143,6 @@ public:
 		size_t rand_double_pairs = 0;  // each pair = 2 mpc_int for Beaver triple
 		size_t rand_bit_size = 0;
 		size_t rand_sum_size = 0;
-		size_t rand_inv_pairs = 0;
 	};
 	RandResourceCounts get_rand_resource_counts() const;
 
@@ -170,12 +155,6 @@ public:
 	void peek(const std::string& name, const std::vector<mpc_int>& v);
 
 	
-
-	/* manifest_ransel is a manifest of how many random selection vectors are required
-	*  manifest_ransel[i] is the 2^i-length random selection vector needed
-	*  manifest_ransel[0] shall not be used.
-	*/
-	typedef std::array<size_t, MAXLEN_SELVEC + 1> manifest_ransel;
 
 	mpc_manifest<mpc_int> *runtime_mani;
 	mpc_manifest<mpc_int> *backup_mani;
@@ -225,24 +204,17 @@ protected:
 	// As the name suggests, it will never shrink the size of buf.
 	void expand_buffer(size_t sz, mpc_manifest<mpc_int>* mani = nullptr);
 
-	// Return a manifest of how many random selection vectors should be generated
-	manifest_ransel count_rand_selvec(size_t sz, int len, mpc_manifest<mpc_int>* mani = nullptr);
-
 	std::vector<std::vector<mpc_int>> buf;
 
 	/*
 	* Dependency :
 	* rand <- rand_bit
-	* rand <- rand_bit <- rand_selvec
 	*/
 
 	std::vector<mpc_int> rand;
 	std::vector<mpc_int> rand_double;
 	std::vector<mpc_int> rand_bit;
 	std::vector<mpc_int> rand_sum;
-	std::vector<mpc_int> rand_inv; // inverse random pair ([a], [a^{-1}])
-
-	std::vector<mpc_int> rand_selvec[MAXLEN_SELVEC + 1]; // See comments for class iterator_selvec
 
 	std::map<int, std::vector<mpc_int>> rand_digit;
 

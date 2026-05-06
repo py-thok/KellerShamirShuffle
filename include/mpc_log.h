@@ -15,7 +15,6 @@ public:
 	size_t cnt_rand;
 	size_t cnt_rand_double;
 	size_t cnt_rand_bit;
-	size_t cnt_rand_inv;
 	size_t offline_cnt_comm, online_cnt_comm;
 	size_t offline_cnt_round, online_cnt_round;
 
@@ -44,7 +43,7 @@ public:
 
 /*
 * mpc_log will save the summary of results of mpc protocol tests, as a (massive) table as follows (each random resource an average):
-* name | offline time | online time | offline time (fixed) | online time (fiexd) | cnt_rand | cnt_rand_double | cnt_rand_bit | cnt_rand_inv | offline_cnt_comm | online_cnt_comm | cnt_round
+* name | offline time | online time | offline time (fixed) | online time (fiexd) | cnt_rand | cnt_rand_double | cnt_rand_bit | offline_cnt_comm | online_cnt_comm | cnt_round
 * ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
 *      |              |             |                      |                     |          |                 |              |                 |              |                  |                 |          
 * ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
@@ -106,7 +105,6 @@ inline void mpc_resource::load(mpc_manifest<mpc_int> offline_mani, mpc_manifest<
 	cnt_rand = offline_mani.cnt_rand + online_mani.cnt_rand;
 	cnt_rand_double = offline_mani.cnt_rand_double + online_mani.cnt_rand_double;
 	cnt_rand_bit = offline_mani.cnt_rand_bit + online_mani.cnt_rand_bit;
-	cnt_rand_inv = offline_mani.cnt_rand_inv + online_mani.cnt_rand_inv;
 	offline_cnt_comm = offline_mani.cnt_comm;
 	online_cnt_comm = online_mani.cnt_comm;
 	offline_cnt_round = offline_mani.cnt_round;

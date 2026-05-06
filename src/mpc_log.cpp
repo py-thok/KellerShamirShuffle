@@ -7,7 +7,6 @@ mpc_resource mpc_resource::operator+(const mpc_resource& other) const {
 	res.cnt_rand = cnt_rand + other.cnt_rand;
 	res.cnt_rand_double = cnt_rand_double + other.cnt_rand_double;
 	res.cnt_rand_bit = cnt_rand_bit + other.cnt_rand_bit;
-	res.cnt_rand_inv = cnt_rand_inv + other.cnt_rand_inv;
 
 	res.offline_cnt_comm = offline_cnt_comm + other.offline_cnt_comm;
 	res.online_cnt_comm = online_cnt_comm + other.online_cnt_comm;
@@ -23,7 +22,6 @@ mpc_resource mpc_resource::operator/(int num) const {
 	res.cnt_rand = cnt_rand / num;
 	res.cnt_rand_double = cnt_rand_double / num;
 	res.cnt_rand_bit = cnt_rand_bit / num;
-	res.cnt_rand_inv = cnt_rand_inv / num;
 
 	res.offline_cnt_comm = offline_cnt_comm / num;
 	res.online_cnt_comm = online_cnt_comm / num;
@@ -34,7 +32,7 @@ mpc_resource mpc_resource::operator/(int num) const {
 
 std::vector<size_t> mpc_resource::to_vector() const {
 	return std::vector<size_t> {
-		cnt_rand, cnt_rand_double, cnt_rand_bit, cnt_rand_inv, offline_cnt_comm, online_cnt_comm, offline_cnt_round, online_cnt_round
+		cnt_rand, cnt_rand_double, cnt_rand_bit, offline_cnt_comm, online_cnt_comm, offline_cnt_round, online_cnt_round
 	};
 }
 
@@ -61,7 +59,6 @@ void mpc_protocol_log::save_all(std::ofstream& os) const {
 		// PRINT_MANI(cnt_rand_double);
 		// PRINT_MANI(cnt_rand_bit);
 		// PRINT_MANI(cnt_rand_edabit);
-		// PRINT_MANI(cnt_rand_inv);
 		// PRINT_MANI(offline_cnt_comm);
 		// PRINT_MANI(online_cnt_comm);
 		// PRINT_MANI(offline_cnt_round);
@@ -156,7 +153,7 @@ void mpc_log::save() {
 			return;
 		}
 		ofs << "name, offline time, online time, offline time (fixed), online time (fixed), "
-				"cnt_rand, cnt_rand_double, cnt_rand_bit, cnt_rand_inv, offline_cnt_comm, "
+				"cnt_rand, cnt_rand_double, cnt_rand_bit, offline_cnt_comm, "
 				"online_cnt_comm, offline_cnt_round, online_cnt_round\n";
 		for (auto& prot : prot_logs) {
 			mpc_resource res = prot.average_res();

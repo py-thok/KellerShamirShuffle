@@ -6,42 +6,6 @@
 
 
 template <typename mpc_int>
-bool test_my_big_matrix_shuffle(mpc_comm<mpc_int>& com)
-{
-	const int num_test(100), max_len(100);
-	for (int _(0); _ != num_test; ++_) {
-		int len = std::uniform_int_distribution<int>(2, max_len)(com.eng);
-		mpi::broadcast(com.world, len, 0);
-		std::cout << "Test my::shuffle: " << _ << ", len = " << len << std::endl;
-		std::vector<mpc_int> vec(len), ans;
-		for (int i(0); i != len; ++i) {
-			vec[i] = rand_uniform(mpc_int(), com.eng);
-		}
-		com.share(0, vec.data(), len);
-		ans = vec;
-		mpc_manifest<mpc_int> mani = {};
-		
-		// simulate
-		auto permat = my::fetch_big_permat(com, len, &mani);
-		my::bit_permat_shuffle(com, vec.data(), permat, len, &mani);
-
-		// real
-		com.prepare(mani, false, false);
-		permat = my::fetch_big_permat(com, len);
-		my::bit_permat_shuffle(com, vec.data(), permat, len);
-		// check
-		com.recon(vec, vec.size());
-		com.recon(ans, ans.size());
-		if (!check_shuffle(ans, vec)) {
-			std::cout << "Failed." << std::endl;
-			return false;
-		}
-		std::cout << "Passed." << std::endl;
-	}
-	return true;
-}
-
-template <typename mpc_int>
 bool test_my_permute(mpc_comm<mpc_int>& com)
 {
 	const int num_test(100), max_len(15);

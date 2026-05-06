@@ -53,8 +53,13 @@ Keep the current public primitive APIs stable where possible:
 - `prepare_rand`
 - `prepare_rand_double`
 - `prepare_rand_bit`
-- `prepare_rand_inv`
-- `prepare_rand_selvec`
+- `prepare_rand_sum`
+- `prepare_rand_digit`
+
+The old inverse-pair and selection-vector random resources are not part of the
+current Keller target protocol path. They should stay removed unless a future
+protocol reintroduces a concrete need for them with tests and malicious
+verification.
 
 Internally, each primitive should dispatch by `security_model`:
 
@@ -75,8 +80,8 @@ Malicious mode must eventually provide:
 - Consistency checks for public openings and broadcasts.
 - Verified multiplication and degree reduction for `mul` and `reduce`.
 - Verified correlated randomness, especially Beaver triples.
-- Verified generation for random bits, inverses, selection vectors, and other
-  prepared resources.
+- Verified generation for random bits, bounded digits, sum masks, and other
+  prepared resources used by the target protocols.
 - Deterministic abort behavior when verification fails.
 
 The basic MPC primitives must remain linear in the number of parties. In

@@ -2,7 +2,6 @@
 #include "timer.h"
 #include "mpc_communicator.h"
 #include "iterator_double.h"
-#include "iterator_selvec.h"
 #include "vectors.h"
 #include "my_permute.h"
 #include "keller_shuffle.h"
@@ -1465,9 +1464,6 @@ void mpc_comm<mpc_int>::expand_buffer(size_t sz, mpc_manifest<mpc_int>* mani) {
 template<typename mpc_int>
 void mpc_comm<mpc_int>::prepare_rand(size_t sz, mpc_manifest<mpc_int>* mani) {
 	RECORD;
-	if (is_malicious()) {
-		throw_malicious_unimplemented("prepare_rand");
-	}
 	if (sz == 0) return;
 	size_t seglen(sz / n);
 	expand_buffer(sz, mani);
@@ -1515,9 +1511,6 @@ void mpc_comm<mpc_int>::prepare_rand(size_t sz, mpc_manifest<mpc_int>* mani) {
 template<typename mpc_int>
 void mpc_comm<mpc_int>::prepare_rand(int who, size_t sz, mpc_manifest<mpc_int>* mani) {
 	RECORD;
-	if (is_malicious()) {
-		throw_malicious_unimplemented("prepare_rand");
-	}
 	if (sz == 0) return;
 	expand_buffer(sz, mani);
 	if (mani) {
@@ -1604,123 +1597,9 @@ void mpc_comm<mpc_int>::prepare_rand_double(size_t sz, mpc_manifest<mpc_int>* ma
 	if (mani) rand_double.resize(rand_double.size() - 2 * sz);
 }
 
-template<typename mpc_int>
-mpc_comm<mpc_int>::manifest_ransel mpc_comm<mpc_int>::count_rand_selvec(size_t sz, int len, mpc_manifest<mpc_int>* mani) {
-	RECORD;
-	mpc_comm::manifest_ransel ret = {};
-	ret[len] = sz;
-	for (int l(len); l > 1; --l) {
-		int left(l >> 1), right(l - left);
-		ret[left] += ret[l];
-		ret[right] += ret[l];
-	}
-	return ret;
-}
-
-template<typename mpc_int>
-void mpc_comm<mpc_int>::prepare_rand_selvec(size_t sz, int len, mpc_manifest<mpc_int>* mani) {
-	RECORD;
-	if (is_malicious()) {
-		throw_malicious_unimplemented("prepare_rand_selvec");
-	}
-	if (sz == 0) return;
-	static std::vector<mpc_int> v1, v2, res;
-	mpc_comm::manifest_ransel cnt = count_rand_selvec(sz, len, mani);
-	if (mani) {
-		size_t tmp_rnd = mani->cnt_round;
-		mani->cnt_rand_selvec[len] += sz;
-		if (cnt[1] != 0) {
-			// std::cout << "### prepare_rand_selvec -> prepare_rand_bit " << std::endl;
-			prepare_rand_bit(cnt[1], mani);
-		}
-		for (int l(2); l <= len; ++l) {
-			if (cnt[l] == 0) continue;
-			// std::cout << "### prepare_rand_selvec -> mul " << l << std::endl;
-			mul(0, 0, 0, cnt[l] * (1ull << l), mani);
-		}
-		mani->cnt_round = tmp_rnd;
-		return;
-	}
-	if (cnt[1] != 0) {
-		size_t need(cnt[1]);
-		std::vector<mpc_int>& rans = rand_selvec[1];
-		rans.resize(rans.size() + 3 * need);
-		iterator_selvec<mpc_int> iter(&rans[rans.size() - 3 * need], 1);
-		for (int i(0); i != need; ++i) {
-			iter[0] = rand_bit.back(); rand_bit.pop_back();
-			iter[1] = mpc_int(1) - iter[0];
-			iter[2] = iter[1];
-			++iter;
-		}
-	}
-	for (int l(2); l <= len; ++l) {
-		// std::cout << runtime_mani->cnt_round << " -> " << std::flush;
-		if (cnt[l] == 0) continue;
-		size_t need(cnt[l]);
-		int left(l >> 1), right(l - left);
-		iterator_selvec<mpc_int> iter_left, iter_right;
-		assert(rand_selvec[left].size() >= need);
-		assert(rand_selvec[right].size() >= need);
-		iter_left.init(&rand_selvec[left].back() + 1, left);
-		iter_left -= need;
-		if (left != right) {
-			iter_right.init(&rand_selvec[right].back() + 1, right);
-			iter_right -= need;
-		} else {
-			iter_right = iter_left - need;
-		}
-		int num_mul(need * (1 << l)); // number of multiplications
-		v1.clear();
-		v2.clear();
-		res.clear();
-		if (v1.capacity() < num_mul || res.size() < num_mul) {
-			v1.reserve(num_mul);
-			v2.reserve(num_mul);
-			res.resize(num_mul);
-		}
-		int w = (1 << left);
-		iterator_selvec<mpc_int> il(iter_left), ir(iter_right);
-		for (int which(0); which != need; ++which) {
-			for (int j(0); j != (1 << right); ++j) {
-				for (int i(0); i != w; ++i) {
-					int pos = i + w * j;
-					v1.push_back(il[i]);
-					v2.push_back(ir[j]);
-				}
-			}
-			++il, ++ir;
-		}
-		mul(&v1[0], &v2[0], &res[0], num_mul);
-		std::vector<mpc_int>& pr = rand_selvec[l];
-		iterator_selvec<mpc_int> itr(0, l);
-		pr.resize(pr.size() + need * itr.size());
-		itr.init(&pr[pr.size() - need * itr.size()], l);
-		il = iter_left, ir = iter_right;
-		mpc_int* next_val(&res[0]);
-		for (int which(0); which != need; ++which) {
-			for (int i(0); i != (1 << l); ++i) {
-				itr[i] = *next_val++;
-			}
-			itr.index() = il.index() + mpc_int(w) * ir.index();
-			++il, ++ir, ++itr;
-		}
-		// Clear up
-		if (left != right) {
-			rand_selvec[left].erase(rand_selvec[left].end() - need * il.size(), rand_selvec[left].end());
-			rand_selvec[right].erase(rand_selvec[right].end() - need * ir.size(), rand_selvec[right].end());
-		} else {
-			rand_selvec[left].erase(rand_selvec[left].end() - (need << 1) * il.size(), rand_selvec[left].end());
-		}
-	}
-	// std::cout << runtime_mani->cnt_round << std::endl;
-}
-
 template <typename mpc_int>
 inline void mpc_comm<mpc_int>::prepare_rand_digit(size_t sz, int base, mpc_manifest<mpc_int> *mani) {
 	RECORD;
-	if (is_malicious()) {
-		throw_malicious_unimplemented("prepare_rand_digit");
-	}
 	const int factor = 4;
 	int bitlen = 0;
 	while ((1 << bitlen) < base) ++bitlen;
@@ -1784,9 +1663,6 @@ inline void mpc_comm<mpc_int>::prepare_rand_digit(size_t sz, int base, mpc_manif
 template<typename mpc_int>
 void mpc_comm<mpc_int>::prepare_rand_bit(size_t sz, mpc_manifest<mpc_int>* mani) {
 	RECORD;
-	if (is_malicious()) {
-		throw_malicious_unimplemented("prepare_rand_bit");
-	}
 	if (sz == 0) return;
 	int seglen(sz / n);
 	std::vector<mpi::request> req;
@@ -1895,9 +1771,6 @@ void mpc_comm<mpc_int>::prepare_rand_bit(size_t sz, mpc_manifest<mpc_int>* mani)
 template<typename mpc_int>
 void mpc_comm<mpc_int>::prepare_rand_sum(size_t sz, int lambda, mpc_manifest<mpc_int>* mani) {
 	RECORD;
-	if (is_malicious()) {
-		throw_malicious_unimplemented("prepare_rand_sum");
-	}
 	if (sz == 0) return;
 	int seglen(sz / n);
 	expand_buffer(sz, mani);
@@ -1946,55 +1819,6 @@ void mpc_comm<mpc_int>::prepare_rand_sum(size_t sz, int lambda, mpc_manifest<mpc
 		}
 	}
 	mpi::wait_all(req.begin(), req.end());
-}
-
-template<typename mpc_int>
-inline void mpc_comm<mpc_int>::prepare_rand_inv(size_t sz, mpc_manifest<mpc_int>* mani) {
-	RECORD;
-	if (is_malicious()) {
-		throw_malicious_unimplemented("prepare_rand_inv");
-	}
-	if (sz == 0) return;
-	if (mani) {
-		int tmp_rnd = mani->cnt_round;
-		mani->cnt_rand_inv += sz;
-		fetch_rand(sz, {}, mani);
-		fetch_rand(sz, {}, mani);
-		mul_pub({}, {}, {}, sz, mani);
-		mani->cnt_round = tmp_rnd;
-		return;
-	} else {
-		runtime_mani->cnt_rand_inv += sz;
-	}
-	static std::vector<mpc_int> v1, v2, res;
-	if (v1.size() < sz) {
-		// the three vectors will be of same size
-		v1.resize(sz);
-		v2.resize(sz);
-		res.resize(sz);
-	}
-	if (rand.size() < sz * 2) {
-		prepare_rand(sz * 2, mani);
-	}
-	fetch_rand(sz, &v1[0], mani);
-	fetch_rand(sz, &v2[0], mani);
-	for (int i(0); i != sz; ++i) {
-		res[i] = v2[i] * v1[i];
-	}
-	//recon2(&res[0], sz, mani);
-	mul_pub(&v1[0], &v2[0], &res[0], sz, mani);
-	int remain(0);
-	for (int i(0); i != sz; ++i) {
-		if (!res[i].nonzero()) {
-			++remain;
-			continue;
-		}
-		rand_inv.push_back(v1[i]);
-		rand_inv.push_back(v2[i] / res[i]);
-	}
-	if (remain != 0) {
-		prepare_rand_inv(remain, mani);
-	}
 }
 
 template<typename mpc_int>
@@ -2113,53 +1937,6 @@ inline void mpc_comm<mpc_int>::fetch_rand_sum(size_t sz, mpc_int* res, mpc_manif
 }
 
 template<typename mpc_int>
-inline void mpc_comm<mpc_int>::fetch_rand_inv(size_t sz, mpc_int* res, mpc_manifest<mpc_int>* mani) {
-	RECORD;
-	if (mani) {
-		prepare_rand_inv(sz, mani);
-		return;
-	}
-	while (rand_inv.size() < sz * 2) {
-		if (!ALLOW_AUTO_FIX) {
-			std::cerr << std::endl << "fetch_rand_inv: Not enough rand inv!" << std::endl;
-			throw "fetch_rand_inv: Not enough rand inv!";
-		} else {
-			prepare_rand_inv(sz);
-		}
-	}
-	auto iter = rand_inv.rbegin();
-	for (size_t i(0); i != sz; ++i) {
-		res[i << 1] = *iter++;
-		res[i << 1 | 1] = *iter++;
-	}
-	rand_inv.erase(rand_inv.end() - sz * 2, rand_inv.end());
-}
-
-template<typename mpc_int>
-inline void mpc_comm<mpc_int>::fetch_rand_inv(size_t sz, mpc_int* r1, mpc_int* r2, mpc_manifest<mpc_int>* mani)
-{
-	RECORD;
-	if (mani) {
-		prepare_rand_inv(sz, mani);
-		return;
-	}
-	while (rand_inv.size() < sz * 2) {
-		if (ALLOW_AUTO_FIX) {
-			prepare_rand_inv(sz);
-		} else {
-			std::cerr << std::endl << "fetch_rand_inv: Not enough rand inv!" << std::endl;
-			throw "fetch_rand_inv: Not enough rand inv!";
-		}
-	}
-	auto iter = rand_inv.rbegin();
-	for (size_t i(0); i != sz; ++i) {
-		r1[i] = *iter++;
-		r2[i] = *iter++;
-	}
-	rand_inv.erase(rand_inv.end() - sz * 2, rand_inv.end());
-}
-
-template<typename mpc_int>
 inline void mpc_comm<mpc_int>::fetch_rand_bit(size_t sz, mpc_int* res, mpc_manifest<mpc_int>* mani) {
 	RECORD;
 	if (mani) {
@@ -2179,36 +1956,6 @@ inline void mpc_comm<mpc_int>::fetch_rand_bit(size_t sz, mpc_int* res, mpc_manif
 		res[i] = *iter++;
 	}
 	rand_bit.erase(rand_bit.end() - sz, rand_bit.end());
-}
-
-template<typename mpc_int>
-inline void mpc_comm<mpc_int>::fetch_rand_selvec(size_t sz, int len, mpc_int* res,
-	mpc_int* ind, mpc_manifest<mpc_int>* mani)
-{
-	RECORD;
-	if (mani) {
-		prepare_rand_selvec(sz, len, mani);
-		return;
-	}
-	if (rand_selvec[len].size() < sz) {
-		if (ALLOW_AUTO_FIX) {
-			prepare_rand_selvec(sz, len);
-		} else {
-			std::cerr << "fetch_rand_selvec: not enough rand_selvec." << std::endl;
-			throw std::runtime_error("fetch_rand_selvec: not enough rand_selvec.");
-		}
-	}
-	iterator_selvec<mpc_int> itr(rand_selvec[len].data(), len);
-	itr += (rand_selvec[len].size() / itr.size()) - sz;
-	size_t next(0);
-	for (size_t i(0); i != sz; ++i) {
-		for (int j(0); j != (1 << len); ++j) {
-			res[next++] = itr[j];
-		}
-		if (ind) ind[i] = itr.index();
-		++itr;
-	}
-	rand_selvec[len].erase(rand_selvec[len].end() - itr.size() * sz, rand_selvec[len].end());
 }
 
 template <typename mpc_int>
@@ -2242,9 +1989,7 @@ inline void mpc_comm<mpc_int>::clear_resource() {
 	rand.clear();
 	rand_bit.clear();
 	rand_double.clear();
-	rand_inv.clear();
 	rand_sum.clear();
-	for (int i(1); i <= MAXLEN_SELVEC; ++i) rand_selvec[i].clear();
 	clear_perm_mat_resources<mpc_int>(this);
 	clear_keller_shuffle_resources<mpc_int>(this);
 	clear_keller_based_shuffle_resources<mpc_int>(this);
@@ -2257,26 +2002,7 @@ inline typename mpc_comm<mpc_int>::RandResourceCounts mpc_comm<mpc_int>::get_ran
 	r.rand_double_pairs = rand_double.size() / 2;
 	r.rand_bit_size = rand_bit.size();
 	r.rand_sum_size = rand_sum.size();
-	r.rand_inv_pairs = rand_inv.size() / 2;
 	return r;
-}
-
-template<typename mpc_int>
-inline mpc_int mpc_comm<mpc_int>::inv(const mpc_int& v, mpc_manifest<mpc_int>* mani)
-{
-	mpc_int mask = fetch_rand(mani);
-	return mask / mul_pub(v, mask, mani);
-}
-
-template<typename mpc_int>
-inline void mpc_comm<mpc_int>::inv(const mpc_int v[], mpc_int res[], size_t sz, mpc_manifest<mpc_int>* mani)
-{
-	std::vector<mpc_int> r(sz);
-	fetch_rand(sz, r.data(), mani);
-	mul_pub(v, r.data(), res, sz, mani);
-	for (size_t i(0); i != sz && !mani; ++i) {
-		res[i] = r[i] / res[i];
-	}
 }
 
 template <typename mpc_int>
@@ -2338,86 +2064,6 @@ inline vectors<mpc_int> mpc_comm<mpc_int>::demux(vectors<mpc_int> bits, mpc_mani
 	}
 	reduce(res.data(), res.num * res.len);
 	return res;
-}
-
-template<typename mpc_int>
-vectors<mpc_int> mpc_comm<mpc_int>::select(int len, mpc_int ind, mpc_manifest<mpc_int>* mani)
-{
-	RECORD;
-	int overlen = 2, overl = 1;
-	while ((1 << overl) < len) {
-		++overl;
-		overlen <<= 1;
-	}
-	if (mani) {
-		mpc_int _;
-
-		// std::cout << "### select -> prepare_rand_sum" << std::endl;
-		prepare_rand_sum(1, LAMBDA, mani);
-		// std::cout << "### select -> prepare_rand_selvec" << std::endl;
-		prepare_rand_selvec(1, overl, mani);
-		// std::cout << "### select -> recon" << std::endl;
-		recon(_, mani);
-
-		return vectors<mpc_int>(1, len, true);
-	}
-	vectors<mpc_int> ret(1, len);
-	iterator_selvec<mpc_int> vec(&rand_selvec[overl][0], overl);
-	vec += (rand_selvec[overl].size() / vec.size()) - 1;
-	mpc_int rs = rand_sum.back();
-	rand_sum.pop_back();
-	mpc_int delta = ind - vec.index() + static_cast<mpc_int>(overlen) * (rs + mpc_int(1));
-	recon(delta, mani);
-	delta %= overlen;
-	int _delta = delta.val.template convert_to<int>();
-	for (int i(0); i != len; ++i) {
-		ret.at(i) = vec[(i + overlen - _delta) % overlen];
-	}
-	rand_selvec[overl].erase(rand_selvec[overl].end() - vec.size(), rand_selvec[overl].end());
-	return ret;
-}
-
-template<typename mpc_int>
-vectors<mpc_int> mpc_comm<mpc_int>::select(int len, const mpc_int ind[], size_t sz, mpc_manifest<mpc_int>* mani)
-{
-	RECORD;
-	int overlen = 2, overl = 1;
-	while ((1 << overl) < len) {
-		++overl;
-		overlen <<= 1;
-	}
-	if (mani) {
-		mpc_int _;
-
-		// std::cout << "### select -> prepare_rand_sum" << std::endl;
-		prepare_rand_sum(sz, LAMBDA, mani);
-		// std::cout << "### select -> prepare_rand_selvec" << std::endl;
-		prepare_rand_selvec(sz, overl, mani);
-		// std::cout << "### select -> recon" << std::endl;
-		recon(&_, sz, mani);
-
-		return vectors<mpc_int>(sz, len, true);
-	}
-	vectors<mpc_int> ret(sz, len);
-	static std::vector<mpc_int> delta;
-	delta.resize(sz);
-	iterator_selvec<mpc_int> pvec(&rand_selvec[overl][0], overl);
-	pvec += (rand_selvec[overl].size() / pvec.size()) - sz;
-	for (size_t batch(0); batch != sz; ++batch) {
-		delta[batch] = ind[batch] - (pvec + batch).index()
-			+ static_cast<mpc_int>(overlen) * (rand_sum.back() + mpc_int(1));
-		rand_sum.pop_back();
-	}
-	recon(&delta[0], sz, mani);
-	for (size_t batch(0); batch != sz; ++batch) {
-		delta[batch] %= overlen;
-		int _delta = static_cast<int>(delta[batch]);
-		for (int i(0); i != len; ++i) {
-			ret[batch][i] = (pvec + batch)[(i + overlen - _delta) % overlen];
-		}
-	}
-	rand_selvec[overl].erase(rand_selvec[overl].end() - sz * pvec.size(), rand_selvec[overl].end());
-	return ret;
 }
 
 template<typename mpc_int>
@@ -2525,39 +2171,11 @@ void mpc_comm<mpc_int>::prepare(mpc_manifest<mpc_int> realmani, bool output, boo
 	prepare_rand_bit(realmani.cnt_rand_bit);
 	if (output) {
 		std::cout << "\t done in " << clock() - t << "." << std::endl;
-		std::cout << "Preparing rand_selvec..." << std::flush;
-		t = clock();
-	}
-	STAGE_PARALLEL_MANI(*this);
-	if (!incremental) {
-		if (realmani.cnt_rand_inv <= rand_inv.size() / 2) realmani.cnt_rand_inv = 0;
-		else realmani.cnt_rand_inv -= rand_inv.size() / 2;
-	}
-	prepare_rand_inv(realmani.cnt_rand_inv);
-	if (output) {
-		std::cout << "\t done in " << clock() - t << "." << std::endl;
-		std::cout << "Preparing rand_selvec..." << std::flush;
 		t = clock();
 	}
 	STAGE_PARALLEL_MANI(*this);
 	END_PARALLEL_MANI(*this);
 
-	DO_PARALLEL_MANI(*this);
-	for (int i(1); i <= MAXLEN_SELVEC; ++i) {
-		if (!incremental) {
-			if (realmani.cnt_rand_selvec[i] <= rand_selvec[i].size() / iterator_selvec<mpc_int>(0, i).size()) realmani.cnt_rand_selvec[i] = 0;
-			else realmani.cnt_rand_selvec[i] -= rand_selvec[i].size() / iterator_selvec<mpc_int>(0, i).size();
-		}
-		prepare_rand_selvec(realmani.cnt_rand_selvec[i], i);
-		STAGE_PARALLEL_MANI(*this);
-	}
-	END_PARALLEL_MANI(*this);
-	if (output) {
-		std::cout << "\t done in " << clock() - t << "." << std::endl;
-		t = clock();
-	}
-
-	
 	DO_PARALLEL_MANI(*this);
 	for (const auto& base : realmani.cnt_rand_digit) {
 		prepare_rand_digit(base.second, base.first);
@@ -2790,20 +2408,6 @@ std::ostream& operator<<(std::ostream& os, const mpc_comm<mpc_int>& com) {
 		os << "\tNumber of RandDouble\t: " << com.rand_double.size() / 2 << std::endl;
 		os << "\tNumber of RandBit\t: " << com.rand_bit.size() << std::endl;
 		os << "\tNumber of RandSum\t: " << com.rand_sum.size() << std::endl;
-		os << "\tNumber of RandInv\t: " << com.rand_inv.size() / 2 << std::endl;
-
-		bool empty = true;
-		for (int i(1); i <= MAXLEN_SELVEC; ++i) {
-			if (!com.rand_selvec[i].empty()) {
-				empty = false;
-				os << "\tNumber of RandSelVec[" << i << "]\t: " <<
-					com.rand_selvec[i].size() / iterator_selvec<mpc_int>(0, i).size() <<
-					std::endl;
-			}
-		}
-		if (empty) {
-			os << "\tNumber of RandSelVec" << "\t: {0}" << std::endl;
-		}
 		os << "\tBuffer size\t: " << buf_sz << std::endl;
 	}
 	return os;

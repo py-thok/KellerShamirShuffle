@@ -91,20 +91,11 @@ TEST_F(MpcCommunicatorTest, PrepareRejectsSecurityMismatch) {
     EXPECT_THROW(com->prepare(mani, false, false), std::runtime_error);
 }
 
-TEST_F(MpcCommunicatorTest, MaliciousPrimitiveDispatchAbortsUntilImplemented) {
+TEST_F(MpcCommunicatorTest, MaliciousSubsetReconAbortsUntilImplemented) {
     mpc_comm<mpc_int> malicious_com(*g_env, *g_world, security_model::malicious);
-    mpc_manifest<mpc_int> mani(security_model::malicious);
-    std::vector<mpc_int> lhs = {2, 3};
-    std::vector<mpc_int> rhs = {5, 6};
-    std::vector<mpc_int> out(2);
-
-    EXPECT_THROW(malicious_com.prepare_rand(1), std::logic_error);
-    EXPECT_THROW(malicious_com.prepare_rand_bit(1), std::logic_error);
-    EXPECT_THROW(malicious_com.prepare_rand_sum(1, LAMBDA), std::logic_error);
-    EXPECT_THROW(malicious_com.prepare_rand_inv(1), std::logic_error);
-    EXPECT_THROW(malicious_com.prepare_rand_selvec(1, 2), std::logic_error);
-    EXPECT_THROW(malicious_com.prepare_rand_digit(1, 3), std::logic_error);
-    EXPECT_THROW(malicious_com.prepare(mani, false, false), std::logic_error);
+    std::vector<mpc_int> vals = {1, 2};
+    std::vector<int> who = {0, 1, 2};
+    EXPECT_THROW(malicious_com.recon(who, vals.data(), vals.size()), std::logic_error);
 }
 
 TEST_F(MpcCommunicatorTest, MaliciousShareReconSingle) {
@@ -198,6 +189,51 @@ TEST_F(MpcCommunicatorTest, MaliciousReduceDetectsInconsistentRandDouble) {
     }
     mpc_int product = lhs * rhs;
     EXPECT_THROW(malicious_com.reduce(&product, 1), std::runtime_error);
+}
+
+TEST_F(MpcCommunicatorTest, MaliciousPrepareFetchRand) {
+    mpc_comm<mpc_int> malicious_com(*g_env, *g_world, security_model::malicious);
+    malicious_com.prepare_rand(4);
+    std::vector<mpc_int> r(4);
+    malicious_com.fetch_rand(4, r.data());
+    malicious_com.recon(r.data(), r.size());
+}
+
+TEST_F(MpcCommunicatorTest, MaliciousPrepareFetchRandBit) {
+    mpc_comm<mpc_int> malicious_com(*g_env, *g_world, security_model::malicious);
+    malicious_com.prepare_rand(16);
+    malicious_com.prepare_rand_bit(4);
+    std::vector<mpc_int> bits(4);
+    malicious_com.fetch_rand_bit(4, bits.data());
+    malicious_com.recon(bits.data(), bits.size());
+    for (mpc_int bit : bits) {
+        int b = static_cast<int>(bit);
+        EXPECT_TRUE(b == 0 || b == 1);
+    }
+}
+
+TEST_F(MpcCommunicatorTest, MaliciousPrepareFetchRandSum) {
+    mpc_comm<mpc_int> malicious_com(*g_env, *g_world, security_model::malicious);
+    malicious_com.prepare_rand_sum(4, LAMBDA);
+    std::vector<mpc_int> r(4);
+    malicious_com.fetch_rand_sum(4, r.data());
+    malicious_com.recon(r.data(), r.size());
+}
+
+TEST_F(MpcCommunicatorTest, MaliciousPrepareFetchRandDigit) {
+    mpc_comm<mpc_int> malicious_com(*g_env, *g_world, security_model::malicious);
+    int base = 10;
+    malicious_com.prepare_rand(128);
+    malicious_com.prepare_rand_bit(64);
+    malicious_com.prepare_rand_digit(2, base);
+    std::vector<mpc_int> r(2);
+    malicious_com.fetch_rand_digit(2, base, r.data());
+    malicious_com.recon(r.data(), r.size());
+    for (mpc_int digit : r) {
+        int d = static_cast<int>(digit);
+        EXPECT_GE(d, 0);
+        EXPECT_LT(d, base);
+    }
 }
 
 // --- Share & Recon (Shamir) ---
@@ -398,31 +434,6 @@ TEST_F(MpcCommunicatorTest, MulPub) {
     EXPECT_EQ(c, 42);
 }
 
-// --- Inv ---
-TEST_F(MpcCommunicatorTest, Inv) {
-    mpc_int val = 7;  // 7 * inv(7) = 1
-    com->share(0, val);
-    mpc_int inv_val = com->inv(val);
-    mpc_int prod = com->mul(val, inv_val);
-    com->reduce(&prod, 1);
-    com->recon(prod);
-    EXPECT_EQ(prod, 1);
-}
-
-TEST_F(MpcCommunicatorTest, InvArray) {
-    const size_t sz = 3;
-    std::vector<mpc_int> vals(sz), res(sz);
-    vals[0] = 2; vals[1] = 3; vals[2] = 5;
-    com->share(0, vals.data(), sz);
-    com->inv(vals.data(), res.data(), sz);
-    for (size_t i = 0; i < sz; ++i) {
-        mpc_int prod = com->mul(vals[i], res[i]);
-        com->reduce(&prod, 1);
-        com->recon(prod);
-        EXPECT_EQ(prod, 1);
-    }
-}
-
 // --- Reduce ---
 TEST_F(MpcCommunicatorTest, Reduce) {
     mpc_int a = 2, b = 3;
@@ -481,31 +492,6 @@ TEST_F(MpcCommunicatorTest, PrepareFetchRandSum) {
     com->clear_resource();
 }
 
-// --- prepare_rand_inv / fetch_rand_inv ---
-TEST_F(MpcCommunicatorTest, PrepareFetchRandInv) {
-    com->prepare_rand_inv(3);
-    std::vector<mpc_int> r(6);  // 2 per pair (a, a^{-1})
-    com->fetch_rand_inv(3, r.data());
-    // Verify a * a^{-1} = 1 via MPC (r values are shares)
-    for (size_t i = 0; i < 3; ++i) {
-        mpc_int prod = com->mul_pub(r[2*i], r[2*i+1]);
-        EXPECT_EQ(prod, 1);
-    }
-    com->clear_resource();
-}
-
-// --- prepare_rand_selvec / fetch_rand_selvec ---
-TEST_F(MpcCommunicatorTest, PrepareFetchRandSelvec) {
-    int len = 2;  // 2^2 = 4 elements per selection vector
-    com->prepare_rand_bit(10);  // rand_selvec[1] needs rand_bit
-    com->prepare_rand_selvec(2, len);
-    const int vec_size = (1 << len) + 1;
-    std::vector<mpc_int> res(vec_size * 2);
-    std::vector<mpc_int> ind(2);
-    com->fetch_rand_selvec(2, len, res.data(), ind.data());
-    com->clear_resource();
-}
-
 // --- prepare_rand_digit / fetch_rand_digit ---
 TEST_F(MpcCommunicatorTest, PrepareFetchRandDigit) {
     int base = 10;
@@ -534,19 +520,6 @@ TEST_F(MpcCommunicatorTest, Demux) {
     // onehot should be 2x4 (one-hot encoding of 2-bit values)
     EXPECT_EQ(onehot.num, 2u);
     EXPECT_EQ(onehot.len, 4u);
-}
-
-// --- Select ---
-TEST_F(MpcCommunicatorTest, Select) {
-    com->prepare_rand_sum(1, LAMBDA);
-    com->prepare_rand_bit(20);
-    com->prepare_rand_selvec(1, 2);  // len=2 for 4 elements
-    mpc_int ind = 2;  // select index 2
-    com->share(0, ind);
-    vectors<mpc_int> sel = com->select(4, ind);
-    EXPECT_EQ(sel.num, 1u);
-    EXPECT_EQ(sel.len, 4u);
-    com->clear_resource();
 }
 
 // --- Inner product ---

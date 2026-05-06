@@ -5,7 +5,6 @@
 
 // #include "mpc_communicator.h"
 #include "mpc_global.h"
-#include "iterator_selvec.h"
 #include "security_model.h"
 
 /*
@@ -85,11 +84,8 @@ public:
 		ret.cnt_rand_double /= i;
 		ret.cnt_rand_bit /= i;
 		ret.cnt_rand_sum /= i;
-		ret.cnt_rand_inv /= i;
 		for (auto& p : ret.cnt_rand_digit)
 			p.second /= i;
-		for (int i(1); i <= MAXLEN_SELVEC; ++i)
-			ret.cnt_rand_selvec[i] /= i;
 		return ret;
 	}
 
@@ -106,9 +102,6 @@ public:
 		ar& cnt_rand;
 		ar& cnt_rand_bit;
 		ar& cnt_rand_double;
-		ar& cnt_rand_inv;
-		for (int i(0); i != MAXLEN_SELVEC; ++i)
-			ar& cnt_rand_selvec[i];
 		ar& cnt_rand_sum;
 		ar& cnt_round;
 	}
@@ -117,9 +110,7 @@ public:
 	size_t cnt_rand_double = 0;
 	size_t cnt_rand_bit = 0;
 	size_t cnt_rand_sum = 0;
-	size_t cnt_rand_inv = 0;
 	std::map<int, size_t> cnt_rand_digit;
-	mpc_comm<mpc_int>::manifest_ransel cnt_rand_selvec = {};
 
 	/* Descriptors for perm_mat resources; instantiated during prepare(). */
 	std::vector<perm_mat_descriptor> perm_mat_descriptors;
@@ -168,9 +159,6 @@ void mpc_manifest<mpc_int>::parallel(const mpc_manifest& mani) {
 	cnt_rand_double += mani.cnt_rand_double;
 	cnt_rand_bit += mani.cnt_rand_bit;
 	cnt_rand_sum += mani.cnt_rand_sum;
-	cnt_rand_inv += mani.cnt_rand_inv;
-	for (int i(1); i <= MAXLEN_SELVEC; ++i)
-		cnt_rand_selvec[i] += mani.cnt_rand_selvec[i];
 	for (const auto& d : mani.perm_mat_descriptors)
 		perm_mat_descriptors.push_back(d);
 	for (const auto& d : mani.keller_shuffle_descriptors)
@@ -190,9 +178,6 @@ void mpc_manifest<mpc_int>::sum_up(const mpc_manifest& mani) {
 	cnt_rand_double += mani.cnt_rand_double;
 	cnt_rand_bit += mani.cnt_rand_bit;
 	cnt_rand_sum += mani.cnt_rand_sum;
-	cnt_rand_inv += mani.cnt_rand_inv;
-	for (int i(1); i <= MAXLEN_SELVEC; ++i)
-		cnt_rand_selvec[i] += mani.cnt_rand_selvec[i];
 	for (const auto& d : mani.perm_mat_descriptors)
 		perm_mat_descriptors.push_back(d);
 	for (const auto& d : mani.keller_shuffle_descriptors)
@@ -204,11 +189,6 @@ void mpc_manifest<mpc_int>::sum_up(const mpc_manifest& mani) {
 template <typename mpc_int>
 void mpc_manifest<mpc_int>::compute_buffer(int n) {
 	size_t max_sz(0);
-	for (int i(1); i <= MAXLEN_SELVEC; ++i) {
-		if (cnt_rand_selvec[i] > max_sz) {
-			max_sz = cnt_rand_selvec[i] * iterator_selvec(0, i).size();
-		}
-	}
 	max_sz = std::max({ max_sz, cnt_rand, cnt_rand_bit, cnt_rand_sum, 2 * cnt_rand_double });
 	cnt_buffer = n * max_sz * sizeof(mpc_int);
 }
@@ -226,19 +206,6 @@ std::ostream& operator<<(std::ostream& os, const mpc_manifest<mpc_int>& mani) {
 		os << "\tcnt_rand" << "\t" << mani.cnt_rand << std::endl;
 		os << "\tcnt_rand_double" << "\t" << mani.cnt_rand_double << std::endl;
 		os << "\tcnt_rand_bit" << "\t" << mani.cnt_rand_bit << std::endl;
-		os << "\tcnt_rand_inv" << "\t" << mani.cnt_rand_inv << std::endl;
-		bool empty = true;
-		for (int i(1); i <= MAXLEN_SELVEC; ++i) {
-			if (mani.cnt_rand_selvec[i]) {
-				os << "\tcnt_rand_selvec[" << i << "]\t: " <<
-					mani.cnt_rand_selvec[i] <<
-					std::endl;
-				empty = false;
-			}
-		}
-		if (empty) {
-			os << "\tcnt_rand_selvec = {0}" << std::endl;
-		}
 		os << "\tcnt_buffer" << "\t" << mani.cnt_buffer << std::endl;
 		os << "\tcnt_comm" << "\t" << mani.cnt_comm << std::endl;
 		os << "\tcnt_round" << "\t" << mani.cnt_round << std::endl;
@@ -258,25 +225,9 @@ std::ostream& operator<<(std::ostream& os, const std::vector<mpc_manifest<mpc_in
 		PRINT_MANI(cnt_rand);
 		PRINT_MANI(cnt_rand_double);
 		PRINT_MANI(cnt_rand_bit);
-		PRINT_MANI(cnt_rand_inv);
 		PRINT_MANI(cnt_buffer);
 		PRINT_MANI(cnt_comm);
 		PRINT_MANI(cnt_round);
-
-		bool all_empty = true;
-		for (int i(1); i <= MAXLEN_SELVEC; ++i) {
-			bool empty = true;
-			for (int j(0); j != mani.size(); ++j) {
-				if (mani[j].cnt_rand_selvec[i]) {
-					empty = false;
-					all_empty = false;
-					break;
-				}
-			}
-			if (!empty)
-				PRINT_MANI(cnt_rand_selvec[i]);
-		}
-		if (all_empty) std::cout << "\tcnt_rand_selvec = {}" << std::endl;
 	}
 	os << "}" << std::endl;
 #undef PRINT_MANI
