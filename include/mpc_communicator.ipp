@@ -22,16 +22,17 @@ namespace mpc_comm_detail {
 }
 
 template<typename mpc_int>
-mpc_comm<mpc_int>::mpc_comm(mpi::environment& _env, mpi::communicator& _world)
-	: env(_env), world(_world), buf(_world.size()), who_com(0),
+mpc_comm<mpc_int>::mpc_comm(mpi::environment& _env, mpi::communicator& _world,
+	security_model _security)
+	: env(_env), world(_world), buf(_world.size()), who_com(0), security_(_security),
 	sss(_world.size(), MAX_THRES(_world.size())),
 	sss2(_world.size(), 2 * MAX_THRES(_world.size())),
 	n(_world.size()),
 	thres(MAX_THRES(_world.size())),
 	mul_thres(2 * MAX_THRES(_world.size())),
 	me(_world.rank()),
-	backup_mani(new mpc_manifest<mpc_int>),
-	runtime_mani(new mpc_manifest<mpc_int>)
+	backup_mani(new mpc_manifest<mpc_int>(_security)),
+	runtime_mani(new mpc_manifest<mpc_int>(_security))
 {
 	RECORD;
 	eng.seed(me);
@@ -1739,7 +1740,7 @@ inline void mpc_comm<mpc_int>::fetch_rand_digit(size_t sz, int base, mpc_int *re
 
 template<typename mpc_int>
 inline void mpc_comm<mpc_int>::clear_run_mani() {
-	*runtime_mani = {};
+	*runtime_mani = mpc_manifest<mpc_int>(security_);
 }
 
 template<typename mpc_int>
@@ -1957,6 +1958,9 @@ template<typename mpc_int>
 void mpc_comm<mpc_int>::prepare(mpc_manifest<mpc_int> realmani, bool output, bool incremental)
 {
 	mpc_manifest<mpc_int>* mani = nullptr; // DO NOT USE THIS
+	if (realmani.security != security_) {
+		throw std::runtime_error("mpc_comm::prepare: manifest security model mismatch");
+	}
 	*backup_mani = realmani;
 	if (output) std::cout << "Preparing rand..." << std::flush;
 	if (!incremental) {

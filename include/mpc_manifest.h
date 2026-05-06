@@ -6,6 +6,7 @@
 // #include "mpc_communicator.h"
 #include "mpc_global.h"
 #include "iterator_selvec.h"
+#include "security_model.h"
 
 /*
  * Descriptor for perm_mat resource (permutation matrix precomputed in offline phase).
@@ -61,7 +62,8 @@ class mpc_comm;
 template <typename mpc_int>
 class mpc_manifest {
 public:
-	mpc_manifest() = default;
+	mpc_manifest(security_model _security = security_model::semi_honest)
+		: security(_security) {}
 
 	mpc_manifest<mpc_int> operator+(const mpc_manifest<mpc_int>& other) const {
 		mpc_manifest<mpc_int> ret = other;
@@ -98,6 +100,7 @@ public:
 
 	template <class Archive>
 	void serialize(Archive& ar, const unsigned int version) {
+		ar& security;
 		ar& cnt_buffer;
 		ar& cnt_comm;
 		ar& cnt_rand;
@@ -110,13 +113,13 @@ public:
 		ar& cnt_round;
 	}
 
-	size_t cnt_rand;
-	size_t cnt_rand_double;
-	size_t cnt_rand_bit;
-	size_t cnt_rand_sum;
-	size_t cnt_rand_inv;
+	size_t cnt_rand = 0;
+	size_t cnt_rand_double = 0;
+	size_t cnt_rand_bit = 0;
+	size_t cnt_rand_sum = 0;
+	size_t cnt_rand_inv = 0;
 	std::map<int, size_t> cnt_rand_digit;
-	mpc_comm<mpc_int>::manifest_ransel cnt_rand_selvec;
+	mpc_comm<mpc_int>::manifest_ransel cnt_rand_selvec = {};
 
 	/* Descriptors for perm_mat resources; instantiated during prepare(). */
 	std::vector<perm_mat_descriptor> perm_mat_descriptors;
@@ -137,14 +140,15 @@ public:
 	*	i.e. preprocess like prepare_rand will not be counted in.
 	* To count in necessary pre-processing, call compute_buffer
 	*/
-	size_t cnt_buffer;
+	size_t cnt_buffer = 0;
 	/*
 	* Estimated communication overhead, in Bytes.
 	* Counts in only data SENT by THIS party.
 	*/
-	size_t cnt_comm;
+	size_t cnt_comm = 0;
 	/* Estimated communication round.E.g.share costs one, recon costs two. */
-	size_t cnt_round;
+	size_t cnt_round = 0;
+	security_model security;
 
 	void parallel(const mpc_manifest& mani);
 	void sum_up(const mpc_manifest& mani);
@@ -155,6 +159,7 @@ public:
 // Add up all resouces, take maximum of cnt_round.
 template <typename mpc_int>
 void mpc_manifest<mpc_int>::parallel(const mpc_manifest& mani) {
+	security = combine_security_model(security, mani.security);
 	cnt_buffer = std::max(cnt_buffer, mani.cnt_buffer);
 	cnt_round = std::max(cnt_round, mani.cnt_round);
 
@@ -176,6 +181,7 @@ void mpc_manifest<mpc_int>::parallel(const mpc_manifest& mani) {
 
 template <typename mpc_int>
 void mpc_manifest<mpc_int>::sum_up(const mpc_manifest& mani) {
+	security = combine_security_model(security, mani.security);
 	cnt_buffer = std::max(cnt_buffer, mani.cnt_buffer);
 	cnt_round += mani.cnt_round;
 
@@ -216,6 +222,7 @@ template <typename mpc_int>
 std::ostream& operator<<(std::ostream& os, const mpc_manifest<mpc_int>& mani) {
 	os << "Manifest " << &mani << " {" << std::endl;
 	{
+		os << "\tsecurity" << "\t" << to_string(mani.security) << std::endl;
 		os << "\tcnt_rand" << "\t" << mani.cnt_rand << std::endl;
 		os << "\tcnt_rand_double" << "\t" << mani.cnt_rand_double << std::endl;
 		os << "\tcnt_rand_bit" << "\t" << mani.cnt_rand_bit << std::endl;

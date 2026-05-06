@@ -37,6 +37,50 @@ protected:
     std::unique_ptr<mpc_comm<mpc_int>> com;
 };
 
+TEST(MpcManifestTest, DefaultsToSemiHonestSecurity) {
+    mpc_manifest<mpc_int> mani;
+    EXPECT_EQ(mani.security, security_model::semi_honest);
+}
+
+TEST(MpcManifestTest, AggregatesSecurityConservatively) {
+    mpc_manifest<mpc_int> semi_honest;
+    mpc_manifest<mpc_int> malicious(security_model::malicious);
+
+    semi_honest.sum_up(malicious);
+    EXPECT_EQ(semi_honest.security, security_model::malicious);
+
+    mpc_manifest<mpc_int> parallel;
+    parallel.parallel(malicious);
+    EXPECT_EQ(parallel.security, security_model::malicious);
+
+    mpc_manifest<mpc_int> combined =
+        mpc_manifest<mpc_int>(security_model::semi_honest) + malicious;
+    EXPECT_EQ(combined.security, security_model::malicious);
+}
+
+TEST_F(MpcCommunicatorTest, DefaultsToSemiHonestSecurity) {
+    EXPECT_EQ(com->security(), security_model::semi_honest);
+    EXPECT_FALSE(com->is_malicious());
+    EXPECT_EQ(com->runtime_mani->security, security_model::semi_honest);
+    EXPECT_EQ(com->backup_mani->security, security_model::semi_honest);
+}
+
+TEST_F(MpcCommunicatorTest, RecordsExplicitMaliciousSecurity) {
+    mpc_comm<mpc_int> malicious_com(*g_env, *g_world, security_model::malicious);
+    EXPECT_EQ(malicious_com.security(), security_model::malicious);
+    EXPECT_TRUE(malicious_com.is_malicious());
+    EXPECT_EQ(malicious_com.runtime_mani->security, security_model::malicious);
+    EXPECT_EQ(malicious_com.backup_mani->security, security_model::malicious);
+
+    malicious_com.clear_run_mani();
+    EXPECT_EQ(malicious_com.runtime_mani->security, security_model::malicious);
+}
+
+TEST_F(MpcCommunicatorTest, PrepareRejectsSecurityMismatch) {
+    mpc_manifest<mpc_int> mani(security_model::malicious);
+    EXPECT_THROW(com->prepare(mani, false, false), std::runtime_error);
+}
+
 // --- Share & Recon (Shamir) ---
 TEST_F(MpcCommunicatorTest, ShareReconSingle) {
     mpc_int secret = 42;

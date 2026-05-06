@@ -8,6 +8,7 @@
 
 #include "vectors.h"
 #include "Benes_network.h"
+#include "security_model.h"
 
 template<typename mpc_int> class mpc_manifest;
 template<typename mpc_int> class mpc_comm;
@@ -21,7 +22,8 @@ public:
 	friend class mpc_manifest<mpc_int>;
 	friend void test_mpc_comm(int argc, char* argv[]);
 	friend std::ostream& operator<<<mpc_int>(std::ostream& os, const mpc_comm& com);
-	mpc_comm(mpi::environment& _env, mpi::communicator& _world);
+	mpc_comm(mpi::environment& _env, mpi::communicator& _world,
+		security_model _security = security_model::semi_honest);
 
 	const int n; // number of party
 	const int thres, mul_thres;
@@ -141,6 +143,8 @@ public:
 
 	void clear_run_mani();
 	void clear_resource();
+	security_model security() const { return security_; }
+	bool is_malicious() const { return security_ == security_model::malicious; }
 
 	// prepare all rand_xxx according to mani
 	void prepare(mpc_manifest<mpc_int> mani, bool output = false, bool incremental = true);
@@ -175,6 +179,7 @@ public:
 	mpc_manifest<mpc_int> *backup_mani;
 
 protected:
+	security_model security_;
 
 	// As the name suggests, it will never shrink the size of buf.
 	void expand_buffer(size_t sz, mpc_manifest<mpc_int>* mani = nullptr);
@@ -208,4 +213,3 @@ protected:
 
 #include "mpc_manifest.h"
 #include "shuffle_menu.h"
-
