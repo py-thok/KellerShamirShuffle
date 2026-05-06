@@ -3,6 +3,8 @@
 #include <map>
 #include <algorithm>
 #include <iomanip>
+#include <stdexcept>
+#include <string>
 
 #include <boost/mpi.hpp>
 
@@ -180,6 +182,22 @@ public:
 
 protected:
 	security_model security_;
+	[[noreturn]] void throw_malicious_unimplemented(const char* primitive) const;
+
+	void share_semi_honest(int who, mpc_int& val, mpc_manifest<mpc_int>* mani = nullptr);
+	void share_semi_honest(int who, mpc_int val[], size_t sz, mpc_manifest<mpc_int>* mani = nullptr);
+	void share_semi_honest(int who, std::vector<mpc_int>& val, size_t sz, mpc_manifest<mpc_int>* mani = nullptr);
+	void recon_semi_honest(mpc_int& val, mpc_manifest<mpc_int>* mani = nullptr);
+	void recon_semi_honest(mpc_int val[], size_t sz, mpc_manifest<mpc_int>* mani = nullptr);
+	void recon_semi_honest(int who, mpc_int val[], size_t sz, mpc_manifest<mpc_int>* mani = nullptr);
+	void recon_semi_honest(std::vector<mpc_int>& val, size_t sz, mpc_manifest<mpc_int>* mani = nullptr);
+	void recon_semi_honest(const std::vector<int>& who, mpc_int val[], size_t sz, mpc_manifest<mpc_int>* mani = nullptr);
+	void recon_semi_honest(vectors<mpc_int>& vec, mpc_manifest<mpc_int>* mani = nullptr);
+	void recon_for_semi_honest(int who, mpc_int& val, mpc_manifest<mpc_int>* mani = nullptr);
+	void recon_for_semi_honest(int who, mpc_int val[], size_t sz, mpc_manifest<mpc_int>* mani = nullptr);
+	mpc_int mul_semi_honest(const mpc_int& v1, const mpc_int& v2, mpc_manifest<mpc_int>* mani = nullptr);
+	void mul_semi_honest(const mpc_int v1[], const mpc_int v2[], mpc_int res[], size_t sz, mpc_manifest<mpc_int>* mani = nullptr);
+	void reduce_semi_honest(mpc_int val[], size_t sz, mpc_manifest<mpc_int>* mani = nullptr);
 
 	// As the name suggests, it will never shrink the size of buf.
 	void expand_buffer(size_t sz, mpc_manifest<mpc_int>* mani = nullptr);

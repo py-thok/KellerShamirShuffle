@@ -81,6 +81,32 @@ TEST_F(MpcCommunicatorTest, PrepareRejectsSecurityMismatch) {
     EXPECT_THROW(com->prepare(mani, false, false), std::runtime_error);
 }
 
+TEST_F(MpcCommunicatorTest, MaliciousPrimitiveDispatchAbortsUntilImplemented) {
+    mpc_comm<mpc_int> malicious_com(*g_env, *g_world, security_model::malicious);
+    mpc_manifest<mpc_int> mani(security_model::malicious);
+    mpc_int val = 7;
+    std::vector<mpc_int> lhs = {2, 3};
+    std::vector<mpc_int> rhs = {5, 6};
+    std::vector<mpc_int> out(2);
+
+    EXPECT_THROW(malicious_com.share(0, val), std::logic_error);
+    EXPECT_THROW(malicious_com.share(0, lhs.data(), lhs.size(), &mani), std::logic_error);
+    EXPECT_THROW(malicious_com.recon(val), std::logic_error);
+    EXPECT_THROW(malicious_com.recon(0, lhs.data(), lhs.size()), std::logic_error);
+    EXPECT_THROW(malicious_com.recon_for(0, val), std::logic_error);
+    EXPECT_THROW(malicious_com.mul(lhs[0], rhs[0]), std::logic_error);
+    EXPECT_THROW(malicious_com.mul(lhs.data(), rhs.data(), out.data(), out.size()), std::logic_error);
+    EXPECT_THROW(malicious_com.reduce(out.data(), out.size()), std::logic_error);
+    EXPECT_THROW(malicious_com.prepare_rand(1), std::logic_error);
+    EXPECT_THROW(malicious_com.prepare_rand_double(1), std::logic_error);
+    EXPECT_THROW(malicious_com.prepare_rand_bit(1), std::logic_error);
+    EXPECT_THROW(malicious_com.prepare_rand_sum(1, LAMBDA), std::logic_error);
+    EXPECT_THROW(malicious_com.prepare_rand_inv(1), std::logic_error);
+    EXPECT_THROW(malicious_com.prepare_rand_selvec(1, 2), std::logic_error);
+    EXPECT_THROW(malicious_com.prepare_rand_digit(1, 3), std::logic_error);
+    EXPECT_THROW(malicious_com.prepare(mani, false, false), std::logic_error);
+}
+
 // --- Share & Recon (Shamir) ---
 TEST_F(MpcCommunicatorTest, ShareReconSingle) {
     mpc_int secret = 42;
