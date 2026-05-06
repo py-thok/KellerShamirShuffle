@@ -262,16 +262,18 @@ inline void keller_based_shuffle_off(mpc_comm<mpc_int>& com, int sz,
 	const int depth = 2 * logn - 1;
 	mani->keller_based_shuffle_descriptors.push_back({sz, len});
 	const size_t total = static_cast<size_t>(sz) * len;
+	const size_t switches_per_layer = static_cast<size_t>(sz / 2);
 	if (!com.is_malicious()) {
 		mani->cnt_rand += static_cast<size_t>(com.n) * total;
-		mani->cnt_rand_double += static_cast<size_t>(com.n) * depth * total;
+		mani->cnt_rand_double += static_cast<size_t>(com.n) * depth * switches_per_layer * len;
 		return;
 	}
 	const size_t links = static_cast<size_t>(com.n - 1);
 	mani->cnt_rand += 1 + 2 * static_cast<size_t>(com.n) * total + links;
 	// Permuting both r_i and r'_i, plus beta*r_i, beta*z_i, c-power,
 	// d_i, partial verification, and online beta*x multiplications.
-	mani->cnt_rand_double += 2 * static_cast<size_t>(com.n) * depth * total;
+	mani->cnt_rand_double += static_cast<size_t>(com.n) * depth * switches_per_layer;
+	mani->cnt_rand_double += 2 * static_cast<size_t>(com.n) * depth * switches_per_layer * len;
 	mani->cnt_rand_double += static_cast<size_t>(com.n) * total;
 	mani->cnt_rand_double += links * total;
 	mani->cnt_rand_double += links * (sz > 1 ? static_cast<size_t>(sz - 2) : 0);

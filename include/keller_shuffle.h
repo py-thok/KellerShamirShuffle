@@ -21,6 +21,7 @@
 #include "mpc_global.h"
 #include "mpc_communicator.h"
 #include "mpc_manifest.h"
+#include "random_dis.h"
 #include "shuffle_menu.h"
 #include "Benes_network.h"
 #include "vectors.h"
@@ -28,14 +29,14 @@
 namespace BenesNetwork {}  // ensure Benes_network.h is included
 
 /*
- * Precomputed permutation matrices for one party (batch_size=1).
- * Equivalent to permute_row_precomputed but defined here to avoid shuffle.h.
+ * Precomputed switch bits for one party (batch_size=1).
+ * Each Benes layer degenerates to disjoint 2-input switches.
  */
 template <typename mpc_int>
 struct keller_perm_precomputed {
 	int sz = 0;
 	int batch = 1;  // always 1 for Keller
-	std::vector<vectors<mpc_int>> permat_batches;
+	std::vector<std::vector<mpc_int>> switch_bits;
 };
 
 /*
@@ -112,7 +113,7 @@ namespace keller_shuffle_detail {
 
 	/*
 	 * Apply one party's precomputed permutation to val.
-	 * Uses BenesNetwork::task_decompose(logn, 1) and permat_batches.
+	 * With batch_size=1 each task is a 2-input switch controlled by one bit b.
 	 */
 	template <typename mpc_int>
 	void keller_permute_row_online(mpc_comm<mpc_int>& com,
@@ -127,34 +128,79 @@ namespace keller_shuffle_detail {
 		const auto& all_tasks = BenesNetwork::task_decompose(logsz, batch);
 		for (size_t bat = 0; bat != all_tasks.size(); ++bat) {
 			const auto& task = all_tasks[bat];
-			vectors<mpc_int> vec(val.len, sz), next_vec(val.len, sz);
-			std::vector<int> map(sz);
-			int next = 0;
-			int batch_sz = static_cast<int>(task[0].size());
-			for (const std::vector<int>& touched : task) {
-				for (int v : touched) {
-					for (size_t pack = 0; pack != val.len; ++pack) {
-						vec[pack][next] = val[v][pack];
-					}
-					map[v] = next;
-					++next;
+			const std::vector<mpc_int>& bits = precomputed.switch_bits[bat];
+			if (bits.size() != task.size()) {
+				throw std::runtime_error("keller_permute_row_online: switch bit count mismatch");
+			}
+			std::vector<mpc_int> bit_expanded(task.size() * val.len);
+			std::vector<mpc_int> diff(task.size() * val.len);
+			std::vector<mpc_int> switched(task.size() * val.len);
+			for (size_t sw = 0; sw != task.size(); ++sw) {
+				if (task[sw].size() != 2) {
+					throw std::runtime_error("keller_permute_row_online: batch_size=1 must produce 2-input switches");
+				}
+				int left = task[sw][0];
+				int right = task[sw][1];
+				for (size_t pack = 0; pack != val.len; ++pack) {
+					size_t pos = sw * val.len + pack;
+					bit_expanded[pos] = bits[sw];
+					diff[pos] = val[right][pack] - val[left][pack];
 				}
 			}
-			const vectors<mpc_int>& permat = precomputed.permat_batches[bat];
-			for (size_t pack = 0; pack != val.len; ++pack) {
-				for (int i = 0; i != sz; ++i) {
-					int base = (i / batch_sz) * batch_sz;
-					for (int j = 0; j != batch_sz; ++j) {
-						next_vec[pack][i] += permat[i][j] * vec[pack][base + j];
-					}
+			com.mul(bit_expanded.data(), diff.data(), switched.data(), switched.size());
+			for (size_t sw = 0; sw != task.size(); ++sw) {
+				int left = task[sw][0];
+				int right = task[sw][1];
+				for (size_t pack = 0; pack != val.len; ++pack) {
+					size_t pos = sw * val.len + pack;
+					mpc_int left_val = val[left][pack];
+					mpc_int right_val = val[right][pack];
+					val[left][pack] = left_val + switched[pos];
+					val[right][pack] = right_val - switched[pos];
 				}
 			}
-			com.reduce(next_vec.data(), next_vec.size());
-			for (size_t pack = 0; pack != val.len; ++pack) {
-				for (int i = 0; i != sz; ++i) {
-					val[i][pack] = next_vec[pack][map[i]];
-				}
+		}
+	}
+
+	template <typename mpc_int>
+	void verify_switch_bits_malicious(mpc_comm<mpc_int>& com,
+		const keller_shuffle_handle<mpc_int>& h) {
+		size_t total_bits = 0;
+		for (const auto& precomputed : h.perm_precomputed) {
+			for (const auto& batch : precomputed.switch_bits) {
+				total_bits += batch.size();
 			}
+		}
+		if (total_bits == 0) return;
+
+		std::vector<mpc_int> bits;
+		bits.reserve(total_bits);
+		for (const auto& precomputed : h.perm_precomputed) {
+			for (const auto& batch : precomputed.switch_bits) {
+				bits.insert(bits.end(), batch.begin(), batch.end());
+			}
+		}
+		std::vector<mpc_int> one_minus(total_bits), prod(total_bits);
+		for (size_t i = 0; i != total_bits; ++i) {
+			one_minus[i] = mpc_int(1) - bits[i];
+		}
+		com.mul(bits.data(), one_minus.data(), prod.data(), total_bits);
+
+		mpc_int alpha = 17;
+		if (com.me == 0) {
+			alpha = rand_uniform(mpc_int(), com.eng);
+			if (alpha.is_zero()) alpha = 17;
+		}
+		com.broadcast(alpha, 0);
+		mpc_int challenge = 1;
+		mpc_int check = 0;
+		for (size_t i = 0; i != total_bits; ++i) {
+			check += challenge * prod[i];
+			challenge *= alpha;
+		}
+		com.recon(check);
+		if (check.nonzero()) {
+			throw std::runtime_error("keller_shuffle malicious switch-bit verification failed");
 		}
 	}
 }
@@ -191,18 +237,6 @@ inline keller_shuffle_handle<mpc_int> instantiate_keller_shuffle_handle(
 	h.perm_precomputed.reserve(normalized_participants.size());
 	const auto& all_tasks = BenesNetwork::task_decompose(logn, batch_size);
 	std::vector<std::vector<BenesNetwork::permutation>> perm_tasks(normalized_participants.size());
-	std::vector<std::vector<int>> maps(all_tasks.size(), std::vector<int>(sz));
-	std::vector<int> batch_sizes(all_tasks.size(), 0);
-	for (size_t bat = 0; bat != all_tasks.size(); ++bat) {
-		const auto& task = all_tasks[bat];
-		int next = 0;
-		batch_sizes[bat] = static_cast<int>(task[0].size());
-		for (const std::vector<int>& touched : task) {
-			for (int v : touched) {
-				maps[bat][v] = next++;
-			}
-		}
-	}
 	for (size_t idx = 0; idx != normalized_participants.size(); ++idx) {
 		const int party = normalized_participants[idx];
 		std::vector<int> perm = keller_shuffle_detail::make_random_perm<mpc_int>(sz, com.eng);
@@ -219,49 +253,54 @@ inline keller_shuffle_handle<mpc_int> instantiate_keller_shuffle_handle(
 		keller_perm_precomputed<mpc_int> precomputed;
 		precomputed.sz = sz;
 		precomputed.batch = batch_size;
-		precomputed.permat_batches.resize(all_tasks.size());
+		precomputed.switch_bits.resize(all_tasks.size());
 		for (size_t bat = 0; bat != all_tasks.size(); ++bat) {
-			precomputed.permat_batches[bat].init(sz, batch_sizes[bat]);
+			precomputed.switch_bits[bat].resize(all_tasks[bat].size());
 		}
 		h.perm_precomputed.push_back(std::move(precomputed));
 	}
 
 	for (size_t bat = 0; bat != all_tasks.size(); ++bat) {
-		const int batch_sz = batch_sizes[bat];
-		const size_t flat_sz = static_cast<size_t>(sz) * batch_sz;
+		const auto& task = all_tasks[bat];
+		const size_t num_switches = task.size();
 		std::vector<mpi::request> req;
 		std::vector<std::vector<std::vector<mpc_int>>> send_buffers(normalized_participants.size());
 		for (size_t idx = 0; idx != normalized_participants.size(); ++idx) {
 			const int dealer = normalized_participants[idx];
-			vectors<mpc_int>& permat = h.perm_precomputed[idx].permat_batches[bat];
+			std::vector<mpc_int>& bits = h.perm_precomputed[idx].switch_bits[bat];
 			if (com.me == dealer) {
-				send_buffers[idx].assign(n, std::vector<mpc_int>(flat_sz));
-				for (int row = 0; row != sz; ++row) {
-					for (int col = 0; col != batch_sz; ++col) {
-						permat[row][col] = mpc_int(0);
+				send_buffers[idx].assign(n, std::vector<mpc_int>(num_switches));
+				for (size_t sw = 0; sw != num_switches; ++sw) {
+					if (task[sw].size() != 2) {
+						throw std::runtime_error("instantiate_keller_shuffle_handle: batch_size=1 must produce 2-input switches");
 					}
-				}
-				for (int row = 0; row != sz; ++row) {
-					permat[maps[bat][row]][maps[bat][perm_tasks[idx][bat][row]] % batch_sz] = mpc_int(1);
-				}
-				for (size_t pos = 0; pos != flat_sz; ++pos) {
-					polynomial<mpc_int> P = com.sss.share(permat.data()[pos], com.eng);
-					permat.data()[pos] = P(dealer + 1);
+					int left = task[sw][0];
+					int right = task[sw][1];
+					int dest_left = perm_tasks[idx][bat][left];
+					if (dest_left != left && dest_left != right) {
+						throw std::runtime_error("instantiate_keller_shuffle_handle: invalid 2-input switch destination");
+					}
+					mpc_int bit = (dest_left == right) ? mpc_int(1) : mpc_int(0);
+					polynomial<mpc_int> P = com.sss.share(bit, com.eng);
+					bits[sw] = P(dealer + 1);
 					for (int to = 0; to != n; ++to) {
 						if (to == dealer) continue;
-						send_buffers[idx][to][pos] = P(to + 1);
+						send_buffers[idx][to][sw] = P(to + 1);
 					}
 				}
 				for (int to = 0; to != n; ++to) {
 					if (to == dealer) continue;
-					com.isend(req, to, 0, send_buffers[idx][to].data(), flat_sz, nullptr);
+					com.isend(req, to, 0, send_buffers[idx][to].data(), num_switches, nullptr);
 				}
 			} else {
-				com.recv(dealer, 0, permat.data(), flat_sz, nullptr);
+				com.recv(dealer, 0, bits.data(), num_switches, nullptr);
 			}
 		}
 		mpi::wait_all(req.begin(), req.end());
 		com.runtime_mani->cnt_round += 1;
+	}
+	if (com.is_malicious()) {
+		keller_shuffle_detail::verify_switch_bits_malicious(com, h);
 	}
 	return h;
 }
@@ -303,8 +342,12 @@ void keller_shuffle_off(mpc_comm<mpc_int>& com, int sz,
 	d.participants = keller_shuffle_detail::normalize_keller_participants(
 		participants, com.n, com.thres);
 	mani->keller_shuffle_descriptors.push_back(d);
-	// rand_double for reduce in online phase: one Beaver triple per element per batch.
-	mani->cnt_rand_double += d.participants.size() * num_batches * sz * len;
+	// One multiplication per 2-input switch per vector slot.
+	mani->cnt_rand_double += d.participants.size() * num_batches * (sz / 2) * len;
+	if (com.is_malicious()) {
+		// Packed b(1-b)=0 check for all switch bits during prepare.
+		mani->cnt_rand_double += d.participants.size() * num_batches * (sz / 2);
+	}
 }
 
 /*

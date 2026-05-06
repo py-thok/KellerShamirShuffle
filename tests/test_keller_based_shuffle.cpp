@@ -142,6 +142,41 @@ TEST_F(KellerBasedShuffleTest, MaliciousDetectsCorruptedPartialVerificationDiges
     EXPECT_THROW(keller_based_our_shuffle(malicious_com, val, sz), std::runtime_error);
 }
 
+TEST_F(KellerBasedShuffleTest, MaliciousDetectsNonBitKellerSwitch) {
+    const int sz = 8;
+    const int len = 1;
+
+    mpc_comm<mpc_int> malicious_com(*g_env, *g_world, security_model::malicious);
+    mpc_manifest<mpc_int> mani(security_model::malicious);
+    std::vector<int> participants(malicious_com.n);
+    for (int i = 0; i < malicious_com.n; ++i) {
+        participants[i] = i;
+    }
+    keller_shuffle(malicious_com, sz, &mani, len, participants);
+    malicious_com.prepare(mani, false, false);
+
+    auto& pool = keller_shuffle_detail::get_keller_pool<mpc_int>(&malicious_com);
+    auto key = std::make_pair(sz, len);
+    ASSERT_FALSE(pool[key].empty());
+    auto& handle = pool[key].front();
+    ASSERT_FALSE(handle.perm_precomputed.empty());
+    ASSERT_FALSE(handle.perm_precomputed[0].switch_bits.empty());
+    ASSERT_FALSE(handle.perm_precomputed[0].switch_bits[0].empty());
+
+    size_t total_bits = 0;
+    for (const auto& precomputed : handle.perm_precomputed) {
+        for (const auto& batch : precomputed.switch_bits) {
+            total_bits += batch.size();
+        }
+    }
+    malicious_com.prepare_rand_double(total_bits);
+    handle.perm_precomputed[0].switch_bits[0][0] = mpc_int(2);
+
+    EXPECT_THROW(
+        keller_shuffle_detail::verify_switch_bits_malicious(malicious_com, handle),
+        std::runtime_error);
+}
+
 int main(int argc, char* argv[]) {
     ::testing::InitGoogleTest(&argc, argv);
     mpi::environment env(argc, argv);
