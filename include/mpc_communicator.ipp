@@ -191,103 +191,128 @@ void mpc_comm<mpc_int>::share_malicious(int who, mpc_int val[], size_t sz, mpc_m
 {
 	RECORD;
 	if (sz == 0) return;
+	const int deg = thres;
+	const size_t pack_width = static_cast<size_t>(deg + 1);
+	const size_t group_count = (sz + pack_width - 1) / pack_width;
 	if (mani) {
 		mani->cnt_round += static_cast<size_t>(n + 2);
 		if (who == me) {
-			mani->cnt_comm += static_cast<size_t>(n - 1) * 2 * (thres + 1) * sz * sizeof(mpc_int);
+			mani->cnt_comm += static_cast<size_t>(n - 1) * group_count * pack_width * sizeof(mpc_int);
 		}
-		mani->cnt_comm += static_cast<size_t>(n - 1) * 2 * sz * sizeof(mpc_int);
+		mani->cnt_comm += static_cast<size_t>(n - 1) * group_count * sizeof(mpc_int);
 		mani->cnt_comm += static_cast<size_t>(n - 1) * sizeof(mpc_int);
 		return;
 	}
 	runtime_mani->cnt_round += static_cast<size_t>(n + 2);
-	const int deg = thres;
-	const size_t coeff_count = static_cast<size_t>(deg + 1) * sz;
-	std::vector<mpc_int> f_coeff(coeff_count), g_coeff(coeff_count);
+	const size_t coeff_count = group_count * pack_width;
+	std::vector<mpc_int> f_coeff(coeff_count);
 
-	// Bivariate VSS-style input sharing: party i receives F(i,y) and F(x,i),
-	// then pairwise checks F(i,j) == F(j,i) without revealing all shares.
-	auto coeff_at = [sz](std::vector<mpc_int>& coeff, int degree, size_t item) -> mpc_int& {
-		return coeff[static_cast<size_t>(degree) * sz + item];
+	// Packed symmetric bivariate VSS: each batch encodes up to t+1 secrets in
+	// F(0, beta_j), while parties verify symmetry via F(i,j) == F(j,i).
+	auto coeff_at_const = [pack_width](const std::vector<mpc_int>& coeff, size_t group, int degree) -> const mpc_int& {
+		return coeff[group * pack_width + static_cast<size_t>(degree)];
 	};
-	auto coeff_at_const = [sz](const std::vector<mpc_int>& coeff, int degree, size_t item) -> const mpc_int& {
-		return coeff[static_cast<size_t>(degree) * sz + item];
-	};
-	auto eval_coeff = [&](const std::vector<mpc_int>& coeff, int x, size_t item) {
+	auto eval_coeff = [&](const std::vector<mpc_int>& coeff, size_t group, int x) {
 		mpc_int ret = 0;
 		for (int d = deg; d >= 0; --d) {
-			ret = ret * mpc_int(x) + coeff_at_const(coeff, d, item);
+			ret = ret * mpc_int(x) + coeff_at_const(coeff, group, d);
 		}
 		return ret;
 	};
+	auto interpolate_at_consecutive_points = [&](const std::vector<mpc_int>& values) {
+		std::vector<mpc_int> coeff(pack_width, mpc_int(0));
+		for (int point = 0; point <= deg; ++point) {
+			std::vector<mpc_int> basis(1, mpc_int(1));
+			mpc_int denom = 1;
+			mpc_int x_point = point + 1;
+			for (int other = 0; other <= deg; ++other) {
+				if (other == point) continue;
+				mpc_int x_other = other + 1;
+				std::vector<mpc_int> next(basis.size() + 1, mpc_int(0));
+				for (size_t d = 0; d != basis.size(); ++d) {
+					next[d] -= basis[d] * x_other;
+					next[d + 1] += basis[d];
+				}
+				basis.swap(next);
+				denom *= x_point - x_other;
+			}
+			mpc_int scale = values[point] / denom;
+			for (size_t d = 0; d != basis.size(); ++d) {
+				coeff[d] += basis[d] * scale;
+			}
+		}
+		return coeff;
+	};
 
 	if (who == me) {
-		const size_t matrix_stride = static_cast<size_t>(deg + 1) * (deg + 1);
-		std::vector<mpc_int> coeff_matrix(sz * matrix_stride);
-		for (size_t item = 0; item != sz; ++item) {
-			for (int xdeg = 0; xdeg <= deg; ++xdeg) {
-				for (int ydeg = 0; ydeg <= deg; ++ydeg) {
-					size_t pos = item * matrix_stride + static_cast<size_t>(xdeg) * (deg + 1) + ydeg;
-					coeff_matrix[pos] = (xdeg == 0 && ydeg == 0) ? val[item] : rand_uniform(mpc_int(), eng);
+		const size_t matrix_stride = pack_width * pack_width;
+		std::vector<mpc_int> coeff_matrix(group_count * matrix_stride, mpc_int(0));
+		auto matrix_at = [pack_width, matrix_stride](std::vector<mpc_int>& matrix,
+			size_t group, int xdeg, int ydeg) -> mpc_int& {
+			return matrix[group * matrix_stride + static_cast<size_t>(xdeg) * pack_width +
+				static_cast<size_t>(ydeg)];
+		};
+		for (size_t group = 0; group != group_count; ++group) {
+			std::vector<mpc_int> values(pack_width);
+			const size_t begin = group * pack_width;
+			for (size_t offset = 0; offset != pack_width; ++offset) {
+				const size_t item = begin + offset;
+				values[offset] = item < sz ? val[item] : rand_uniform(mpc_int(), eng);
+			}
+			std::vector<mpc_int> p_coeff = interpolate_at_consecutive_points(values);
+			for (int d = 0; d <= deg; ++d) {
+				matrix_at(coeff_matrix, group, 0, d) = p_coeff[d];
+				matrix_at(coeff_matrix, group, d, 0) = p_coeff[d];
+			}
+			for (int xdeg = 1; xdeg <= deg; ++xdeg) {
+				for (int ydeg = xdeg; ydeg <= deg; ++ydeg) {
+					mpc_int r = rand_uniform(mpc_int(), eng);
+					matrix_at(coeff_matrix, group, xdeg, ydeg) = r;
+					matrix_at(coeff_matrix, group, ydeg, xdeg) = r;
 				}
 			}
 		}
-		std::vector<mpc_int> package(2 * coeff_count);
+		std::vector<mpc_int> package(coeff_count);
 		for (int party = 0; party != n; ++party) {
 			int x = party + 1;
-			for (size_t item = 0; item != sz; ++item) {
+			for (size_t group = 0; group != group_count; ++group) {
 				for (int ydeg = 0; ydeg <= deg; ++ydeg) {
 					mpc_int acc = 0;
 					for (int xdeg = deg; xdeg >= 0; --xdeg) {
-						size_t pos = item * matrix_stride + static_cast<size_t>(xdeg) * (deg + 1) + ydeg;
-						acc = acc * mpc_int(x) + coeff_matrix[pos];
+						acc = acc * mpc_int(x) + matrix_at(coeff_matrix, group, xdeg, ydeg);
 					}
-					package[static_cast<size_t>(ydeg) * sz + item] = acc;
-				}
-				for (int xdeg = 0; xdeg <= deg; ++xdeg) {
-					mpc_int acc = 0;
-					for (int ydeg = deg; ydeg >= 0; --ydeg) {
-						size_t pos = item * matrix_stride + static_cast<size_t>(xdeg) * (deg + 1) + ydeg;
-						acc = acc * mpc_int(x) + coeff_matrix[pos];
-					}
-					package[coeff_count + static_cast<size_t>(xdeg) * sz + item] = acc;
+					package[group * pack_width + static_cast<size_t>(ydeg)] = acc;
 				}
 			}
 			if (party == me) {
 				std::copy_n(package.data(), coeff_count, f_coeff.data());
-				std::copy_n(package.data() + coeff_count, coeff_count, g_coeff.data());
 			} else {
 				send(party, 0, package.data(), package.size(), mani);
 			}
 		}
 	} else {
-		std::vector<mpc_int> package(2 * coeff_count);
+		std::vector<mpc_int> package(coeff_count);
 		recv(who, 0, package.data(), package.size(), mani);
 		std::copy_n(package.data(), coeff_count, f_coeff.data());
-		std::copy_n(package.data() + coeff_count, coeff_count, g_coeff.data());
 	}
 
 	std::vector<mpi::request> req;
 	std::vector<std::vector<mpc_int>> send_buf(n), recv_buf(n);
 	for (int party = 0; party != n; ++party) {
 		if (party == me) continue;
-		send_buf[party].resize(2 * sz);
-		for (size_t item = 0; item != sz; ++item) {
-			send_buf[party][item] = eval_coeff(f_coeff, party + 1, item);
-			send_buf[party][sz + item] = eval_coeff(g_coeff, party + 1, item);
+		send_buf[party].resize(group_count);
+		for (size_t group = 0; group != group_count; ++group) {
+			send_buf[party][group] = eval_coeff(f_coeff, group, party + 1);
 		}
 		isend(req, party, 0, send_buf[party].data(), send_buf[party].size(), mani);
 	}
 	bool local_ok = true;
 	for (int party = 0; party != n; ++party) {
 		if (party == me) continue;
-		recv_buf[party].resize(2 * sz);
+		recv_buf[party].resize(group_count);
 		recv(party, 0, recv_buf[party].data(), recv_buf[party].size(), mani);
-		for (size_t item = 0; item != sz; ++item) {
-			if (recv_buf[party][item] != eval_coeff(g_coeff, party + 1, item)) {
-				local_ok = false;
-			}
-			if (recv_buf[party][sz + item] != eval_coeff(f_coeff, party + 1, item)) {
+		for (size_t group = 0; group != group_count; ++group) {
+			if (recv_buf[party][group] != eval_coeff(f_coeff, group, party + 1)) {
 				local_ok = false;
 			}
 		}
@@ -303,8 +328,11 @@ void mpc_comm<mpc_int>::share_malicious(int who, mpc_int val[], size_t sz, mpc_m
 	if (!local_ok) {
 		throw std::runtime_error("malicious share: inconsistent dealer shares");
 	}
-	for (size_t item = 0; item != sz; ++item) {
-		val[item] = coeff_at(f_coeff, 0, item);
+	for (size_t group = 0; group != group_count; ++group) {
+		const size_t begin = group * pack_width;
+		for (size_t offset = 0; offset != pack_width && begin + offset < sz; ++offset) {
+			val[begin + offset] = eval_coeff(f_coeff, group, static_cast<int>(offset + 1));
+		}
 	}
 }
 

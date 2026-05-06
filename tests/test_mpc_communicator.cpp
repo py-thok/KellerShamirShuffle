@@ -120,6 +120,50 @@ TEST_F(MpcCommunicatorTest, MaliciousShareReconArray) {
     }
 }
 
+TEST_F(MpcCommunicatorTest, MaliciousShareReconPackedBatchBoundaries) {
+    mpc_comm<mpc_int> malicious_com(*g_env, *g_world, security_model::malicious);
+    const size_t pack_width = static_cast<size_t>(malicious_com.thres + 1);
+    const std::vector<size_t> sizes = {
+        1,
+        pack_width - 1,
+        pack_width,
+        pack_width + 1,
+        2 * pack_width + 3,
+    };
+    for (size_t case_idx = 0; case_idx != sizes.size(); ++case_idx) {
+        std::vector<mpc_int> vals(sizes[case_idx]);
+        for (size_t i = 0; i != vals.size(); ++i) {
+            vals[i] = static_cast<int>(100 * (case_idx + 1) + i);
+        }
+        malicious_com.share(0, vals.data(), vals.size());
+        malicious_com.recon(vals.data(), vals.size());
+        for (size_t i = 0; i != vals.size(); ++i) {
+            EXPECT_EQ(vals[i], static_cast<int>(100 * (case_idx + 1) + i));
+        }
+    }
+}
+
+TEST_F(MpcCommunicatorTest, MaliciousShareManifestUsesPackedBatches) {
+    mpc_comm<mpc_int> malicious_com(*g_env, *g_world, security_model::malicious);
+    const size_t pack_width = static_cast<size_t>(malicious_com.thres + 1);
+    const size_t sz = 3 * pack_width + 1;
+    const size_t group_count = (sz + pack_width - 1) / pack_width;
+    std::vector<mpc_int> vals(sz, 0);
+    mpc_manifest<mpc_int> mani(security_model::malicious);
+
+    malicious_com.share(0, vals.data(), vals.size(), &mani);
+
+    size_t expected_comm =
+        static_cast<size_t>(malicious_com.n - 1) * group_count * sizeof(mpc_int) +
+        static_cast<size_t>(malicious_com.n - 1) * sizeof(mpc_int);
+    if (malicious_com.me == 0) {
+        expected_comm += static_cast<size_t>(malicious_com.n - 1) *
+            group_count * pack_width * sizeof(mpc_int);
+    }
+    EXPECT_EQ(mani.cnt_round, static_cast<size_t>(malicious_com.n + 2));
+    EXPECT_EQ(mani.cnt_comm, expected_comm);
+}
+
 TEST_F(MpcCommunicatorTest, MaliciousReconForSingle) {
     mpc_comm<mpc_int> malicious_com(*g_env, *g_world, security_model::malicious);
     mpc_int secret = 99;
