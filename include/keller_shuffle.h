@@ -186,12 +186,16 @@ namespace keller_shuffle_detail {
 		}
 		com.mul(bits.data(), one_minus.data(), prod.data(), total_bits);
 
-		mpc_int alpha = 17;
-		if (com.me == 0) {
-			alpha = rand_uniform(mpc_int(), com.eng);
-			if (alpha.is_zero()) alpha = 17;
+		mpc_int alpha = 0;
+		for (int party = 0; party != com.n; ++party) {
+			mpc_int contribution = 0;
+			if (party == com.me) {
+				contribution = rand_uniform(mpc_int(), com.eng);
+			}
+			com.broadcast(contribution, party);
+			alpha += contribution;
 		}
-		com.broadcast(alpha, 0);
+		if (alpha.is_zero()) alpha = 17;
 		mpc_int challenge = 1;
 		mpc_int check = 0;
 		for (size_t i = 0; i != total_bits; ++i) {

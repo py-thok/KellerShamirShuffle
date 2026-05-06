@@ -260,12 +260,30 @@ TEST_F(MpcCommunicatorTest, MaliciousPrepareFetchRandBit) {
     }
 }
 
-TEST_F(MpcCommunicatorTest, MaliciousPrepareFetchRandSum) {
+TEST_F(MpcCommunicatorTest, MaliciousRejectsRandSumUntilImplemented) {
     mpc_comm<mpc_int> malicious_com(*g_env, *g_world, security_model::malicious);
-    malicious_com.prepare_rand_sum(4, LAMBDA);
+    EXPECT_THROW(malicious_com.prepare_rand_sum(4, LAMBDA), std::logic_error);
     std::vector<mpc_int> r(4);
-    malicious_com.fetch_rand_sum(4, r.data());
-    malicious_com.recon(r.data(), r.size());
+    EXPECT_THROW(malicious_com.fetch_rand_sum(4, r.data()), std::logic_error);
+}
+
+TEST_F(MpcCommunicatorTest, MaliciousRejectsAdditiveAndConversionHelpers) {
+    mpc_comm<mpc_int> malicious_com(*g_env, *g_world, security_model::malicious);
+    mpc_int val = 7;
+    std::vector<mpc_int> vals = {1, 2, 3};
+    std::vector<int> participants = {0, 1, 2};
+
+    EXPECT_THROW(malicious_com.additive_share(0, val), std::logic_error);
+    EXPECT_THROW(malicious_com.additive_recon(val), std::logic_error);
+    EXPECT_THROW(malicious_com.additive_recon_for(0, vals.data(), vals.size()), std::logic_error);
+    EXPECT_THROW(malicious_com.to_additive(val), std::logic_error);
+    EXPECT_THROW(malicious_com.to_additive(vals.data(), vals.size()), std::logic_error);
+    EXPECT_THROW(malicious_com.to_shamir(val), std::logic_error);
+    EXPECT_THROW(malicious_com.to_shamir(vals.data(), vals.size()), std::logic_error);
+    EXPECT_THROW(malicious_com.to_additive(participants, vals.data(), vals.size()), std::logic_error);
+    EXPECT_THROW(malicious_com.to_shamir(participants, vals.data(), vals.size()), std::logic_error);
+    std::vector<mpc_int*> empty_ptrs;
+    EXPECT_THROW(malicious_com.inner_prod(empty_ptrs, empty_ptrs, 0, 0), std::logic_error);
 }
 
 TEST_F(MpcCommunicatorTest, MaliciousPrepareFetchRandDigit) {
