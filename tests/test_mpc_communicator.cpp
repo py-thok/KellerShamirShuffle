@@ -84,16 +84,10 @@ TEST_F(MpcCommunicatorTest, PrepareRejectsSecurityMismatch) {
 TEST_F(MpcCommunicatorTest, MaliciousPrimitiveDispatchAbortsUntilImplemented) {
     mpc_comm<mpc_int> malicious_com(*g_env, *g_world, security_model::malicious);
     mpc_manifest<mpc_int> mani(security_model::malicious);
-    mpc_int val = 7;
     std::vector<mpc_int> lhs = {2, 3};
     std::vector<mpc_int> rhs = {5, 6};
     std::vector<mpc_int> out(2);
 
-    EXPECT_THROW(malicious_com.share(0, val), std::logic_error);
-    EXPECT_THROW(malicious_com.share(0, lhs.data(), lhs.size(), &mani), std::logic_error);
-    EXPECT_THROW(malicious_com.recon(val), std::logic_error);
-    EXPECT_THROW(malicious_com.recon(0, lhs.data(), lhs.size()), std::logic_error);
-    EXPECT_THROW(malicious_com.recon_for(0, val), std::logic_error);
     EXPECT_THROW(malicious_com.mul(lhs[0], rhs[0]), std::logic_error);
     EXPECT_THROW(malicious_com.mul(lhs.data(), rhs.data(), out.data(), out.size()), std::logic_error);
     EXPECT_THROW(malicious_com.reduce(out.data(), out.size()), std::logic_error);
@@ -105,6 +99,44 @@ TEST_F(MpcCommunicatorTest, MaliciousPrimitiveDispatchAbortsUntilImplemented) {
     EXPECT_THROW(malicious_com.prepare_rand_selvec(1, 2), std::logic_error);
     EXPECT_THROW(malicious_com.prepare_rand_digit(1, 3), std::logic_error);
     EXPECT_THROW(malicious_com.prepare(mani, false, false), std::logic_error);
+}
+
+TEST_F(MpcCommunicatorTest, MaliciousShareReconSingle) {
+    mpc_comm<mpc_int> malicious_com(*g_env, *g_world, security_model::malicious);
+    mpc_int secret = 42;
+    malicious_com.share(0, secret);
+    malicious_com.recon(secret);
+    EXPECT_EQ(secret, 42);
+}
+
+TEST_F(MpcCommunicatorTest, MaliciousShareReconArray) {
+    mpc_comm<mpc_int> malicious_com(*g_env, *g_world, security_model::malicious);
+    std::vector<mpc_int> vals = {1, 2, 3, 4, 5, 6, 7};
+    malicious_com.share(0, vals.data(), vals.size());
+    malicious_com.recon(vals.data(), vals.size());
+    for (size_t i = 0; i != vals.size(); ++i) {
+        EXPECT_EQ(vals[i], static_cast<int>(i + 1));
+    }
+}
+
+TEST_F(MpcCommunicatorTest, MaliciousReconForSingle) {
+    mpc_comm<mpc_int> malicious_com(*g_env, *g_world, security_model::malicious);
+    mpc_int secret = 99;
+    malicious_com.share(0, secret);
+    malicious_com.recon_for(1, secret);
+    if (malicious_com.me == 1) {
+        EXPECT_EQ(secret, 99);
+    }
+}
+
+TEST_F(MpcCommunicatorTest, MaliciousReconDetectsInconsistentShares) {
+    mpc_comm<mpc_int> malicious_com(*g_env, *g_world, security_model::malicious);
+    mpc_int secret = 42;
+    malicious_com.share(0, secret);
+    if (malicious_com.me == 2) {
+        secret += 1;
+    }
+    EXPECT_THROW(malicious_com.recon(secret), std::runtime_error);
 }
 
 // --- Share & Recon (Shamir) ---
