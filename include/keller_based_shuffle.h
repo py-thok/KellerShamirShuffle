@@ -134,6 +134,7 @@ inline void keller_based_shuffle_off(mpc_comm<mpc_int>& com, int sz,
 	if (!mani) {
 		throw std::runtime_error("keller_based_shuffle_off: mani must be non-null");
 	}
+	mani->security = combine_security_model(mani->security, com.security());
 	int logn = 0;
 	while ((1 << logn) < sz) ++logn;
 	if ((1 << logn) != sz) {
@@ -146,7 +147,17 @@ inline void keller_based_shuffle_off(mpc_comm<mpc_int>& com, int sz,
 }
 
 template <typename mpc_int>
+[[noreturn]] inline void keller_based_shuffle_on_malicious(
+	mpc_comm<mpc_int>&, vectors<mpc_int>&, int) {
+	throw std::logic_error(
+		"keller_based_our_shuffle malicious online chain verification is not implemented");
+}
+
+template <typename mpc_int>
 inline void keller_based_shuffle_on(mpc_comm<mpc_int>& com, vectors<mpc_int>& val, int sz) {
+	if (com.is_malicious()) {
+		keller_based_shuffle_on_malicious(com, val, sz);
+	}
 	auto& pool = keller_based_shuffle_detail::get_pool<mpc_int>(&com);
 	auto key = std::make_pair(sz, static_cast<int>(val.len));
 	auto it = pool.find(key);
@@ -243,4 +254,16 @@ inline void keller_based_our_shuffle(mpc_comm<mpc_int>& com, vectors<mpc_int>& v
 template <typename mpc_int>
 inline void keller_based_our_shuffle(mpc_comm<mpc_int>& com, vectors<mpc_int> val[], int sz) {
 	keller_based_shuffle_on(com, val, sz);
+}
+
+template <typename mpc_int>
+inline void keller_based_our_shuffle_malicious(mpc_comm<mpc_int>& com, int sz,
+	mpc_manifest<mpc_int>* mani, int len = 1) {
+	keller_based_shuffle_off(com, sz, mani, len);
+}
+
+template <typename mpc_int>
+[[noreturn]] inline void keller_based_our_shuffle_malicious(
+	mpc_comm<mpc_int>& com, vectors<mpc_int>& val, int sz) {
+	keller_based_shuffle_on_malicious(com, val, sz);
 }

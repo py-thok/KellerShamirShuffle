@@ -291,6 +291,7 @@ void keller_shuffle_off(mpc_comm<mpc_int>& com, int sz,
 	if (!mani) {
 		throw std::runtime_error("keller_shuffle_off: mani must be non-null (use prepare flow)");
 	}
+	mani->security = combine_security_model(mani->security, com.security());
 	int logn = 0;
 	while ((1 << logn) < sz) ++logn;
 	int depth = 2 * logn - 1;

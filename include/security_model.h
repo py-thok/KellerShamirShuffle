@@ -1,6 +1,7 @@
 #pragma once
 
 #include <stdexcept>
+#include <string>
 
 enum class security_model {
 	semi_honest = 0,
@@ -15,6 +16,16 @@ inline const char* to_string(security_model model) {
 		return "malicious";
 	}
 	throw std::invalid_argument("unknown security model");
+}
+
+inline security_model parse_security_model(const std::string& value) {
+	if (value == "semi_honest" || value == "semi-honest" || value == "semihonest") {
+		return security_model::semi_honest;
+	}
+	if (value == "malicious") {
+		return security_model::malicious;
+	}
+	throw std::invalid_argument("unknown security model: " + value);
 }
 
 inline security_model combine_security_model(security_model lhs, security_model rhs) {

@@ -78,6 +78,25 @@ TEST_F(KellerBasedShuffleTest, PrepareThenShuffle) {
     EXPECT_EQ(sorted_plain, sorted_val);
 }
 
+TEST_F(KellerBasedShuffleTest, MaliciousPathRejectsUntilOnlineChainVerificationExists) {
+    const int sz = 8;
+    const int len = 1;
+
+    mpc_comm<mpc_int> malicious_com(*g_env, *g_world, security_model::malicious);
+    mpc_manifest<mpc_int> mani;
+    keller_based_our_shuffle(malicious_com, sz, &mani, len);
+    EXPECT_EQ(mani.security, security_model::malicious);
+    malicious_com.prepare(mani, false, false);
+
+    vectors<mpc_int> val(sz, len);
+    for (int i = 0; i < sz; ++i) {
+        val[i][0] = static_cast<int>(i + 1);
+    }
+    malicious_com.share(0, val.data(), sz * len);
+
+    EXPECT_THROW(keller_based_our_shuffle(malicious_com, val, sz), std::logic_error);
+}
+
 int main(int argc, char* argv[]) {
     ::testing::InitGoogleTest(&argc, argv);
     mpi::environment env(argc, argv);

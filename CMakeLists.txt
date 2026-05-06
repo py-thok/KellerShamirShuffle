@@ -189,6 +189,7 @@ set_target_properties(benchmark_shuffle PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${CM
 
 # Benchmark settings for scripts/run_target_benchmarks.sh
 set(BENCHMARK_TIME_LIMIT "3600" CACHE STRING "Time limit for benchmarks (seconds)" FORCE)
+set(BENCHMARK_SECURITY "semi_honest" CACHE STRING "Security model for benchmarks (semi_honest or malicious)")
 
 # Benchmark 1: vary number of parties, fix sz=4096 and len=1
 set(BENCHMARK_PARTY_LIST "3,6,9,12,15" CACHE STRING "n values for run_benchmarks_n" FORCE)
@@ -198,6 +199,7 @@ add_custom_target(run_benchmarks_n
         --party-cases "${BENCHMARK_PARTY_LIST}"
         --fixed-size "4096"
         --len "1"
+        --security "${BENCHMARK_SECURITY}"
         --time-limit "${BENCHMARK_TIME_LIMIT}"
         --build-dir ${CMAKE_BINARY_DIR}
     DEPENDS benchmark_shuffle
@@ -213,6 +215,7 @@ add_custom_target(run_benchmarks_sz
         --size-cases "${BENCHMARK_SZ_LIST}"
         --fixed-parties "3"
         --len "1"
+        --security "${BENCHMARK_SECURITY}"
         --time-limit "${BENCHMARK_TIME_LIMIT}"
         --build-dir ${CMAKE_BINARY_DIR}
     DEPENDS benchmark_shuffle

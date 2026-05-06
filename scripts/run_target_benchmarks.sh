@@ -9,6 +9,7 @@ BUILD_DIR=""
 OUTPUT_DIR="${PROJECT_ROOT}/results"
 TIME_LIMIT=3600
 FORCE=0
+SECURITY_MODEL="semi_honest"
 
 OUTPUT_PROTOCOLS=("keller_shuffle" "keller_based_our_shuffle")
 BENCHMARK_PROTOCOLS=("keller_shuffle" "keller_based_our_shuffle")
@@ -41,6 +42,7 @@ Options:
   --fixed-size SZ     Override fixed size for party sweep (default: 4096)
   --fixed-parties N   Override fixed party count for size sweep (default: 3)
   --len L             Override len for both sweeps (default: 1)
+  --security MODEL    Security model for benchmark_shuffle: semi_honest or malicious (default: semi_honest)
   --only-party-sweep  Run only the party-count sweep
   --only-size-sweep   Run only the size sweep
   --force             Overwrite existing CSV files
@@ -80,6 +82,10 @@ while [[ $# -gt 0 ]]; do
             ;;
         --len)
             FIXED_LEN="${2:-}"
+            shift 2
+            ;;
+        --security)
+            SECURITY_MODEL="${2:-}"
             shift 2
             ;;
         --only-party-sweep)
@@ -140,7 +146,7 @@ run_one() {
     set +e
     output=$(timeout -k 2 "$TIME_LIMIT" env OMPI_ALLOW_RUN_AS_ROOT=1 OMPI_ALLOW_RUN_AS_ROOT_CONFIRM=1 \
         mpiexec --timeout "$TIME_LIMIT" -n "$n" "$BENCHMARK_BIN" \
-        --protocol "$benchmark_protocol" --sz "$sz" --len "$len" 2>/dev/null)
+        --protocol "$benchmark_protocol" --security "$SECURITY_MODEL" --sz "$sz" --len "$len" 2>/dev/null)
     exit_code=$?
     set -e
 
@@ -169,6 +175,9 @@ run_case() {
     local sz="$2"
     local len="$3"
     local csv_file="${OUTPUT_DIR}/n${n}_sz${sz}_len${len}.csv"
+    if [[ "$SECURITY_MODEL" != "semi_honest" && "$SECURITY_MODEL" != "semi-honest" ]]; then
+        csv_file="${OUTPUT_DIR}/n${n}_sz${sz}_len${len}_${SECURITY_MODEL}.csv"
+    fi
 
     if [[ $FORCE -eq 0 && -s "$csv_file" ]]; then
         echo "Skipping n=$n sz=$sz len=$len (already exists: $csv_file)"

@@ -98,10 +98,11 @@ This compares:
 - `keller_based_our_shuffle`: Keller permutation + the semi-honest transformation in our paper.
 
 **Optional arguments:**
-- `--time-limit SEC` — Timeout per (sz, len) run (default: 600)
+- `--time-limit SEC` — Timeout per (sz, len) run (default: 3600)
 - `--build-dir DIR` — Build directory (default: `build`)
 - `--party-cases LIST` — Override the `n` sweep
 - `--size-cases LIST` — Override the `sz` sweep
+- `--security MODEL` — Run `semi_honest` or `malicious` benchmark paths (default: `semi_honest`)
 - `--force` — Re-run even if result files already exist
 
 **Example:**
@@ -111,6 +112,7 @@ This compares:
 ```
 
 Results from `run_target_benchmarks.sh` are written under `results/`, typically named `n{N}_sz{SZ}_len{LEN}.csv`.
+Malicious runs use a security suffix such as `n{N}_sz{SZ}_len{LEN}_malicious.csv`.
 
 ### Interpret results
 
@@ -130,9 +132,12 @@ cd build
 mpiexec -n 5 ./benchmark_shuffle --protocol keller_shuffle --sz 4096 --len 1
 
 mpiexec -n 5 ./benchmark_shuffle --protocol keller_based_our_shuffle --sz 4096 --len 1
+
+mpiexec -n 5 ./benchmark_shuffle --protocol keller_based_our_shuffle --security malicious --sz 4096 --len 1
 ```
 
 Protocols commonly used for benchmarking: `keller_shuffle`, `keller_based_our_shuffle`.
+The malicious `keller_based_our_shuffle` entry currently exists for test separation but rejects execution until online-chain verification is implemented.
 
 ---
 

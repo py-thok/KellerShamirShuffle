@@ -23,6 +23,7 @@
 #include "keller_based_shuffle.h"
 #include "mpc_manifest.h"
 #include "my_shuffle.h"
+#include "security_model.h"
 
 namespace mpi = boost::mpi;
 
@@ -69,7 +70,7 @@ static BenchmarkResult run_my_shuffle(mpc_comm<mpc_int>& com, int sz, int len,
     r.sz = sz;
     r.len = len;
 
-    mpc_manifest<mpc_int> mani = {};
+    mpc_manifest<mpc_int> mani(com.security());
     my_shuffle(com, sz, &mani, len);
 
     com.clear_run_mani();
@@ -113,7 +114,7 @@ static BenchmarkResult run_keller_shuffle(mpc_comm<mpc_int>& com, int sz, int le
     r.sz = sz;
     r.len = len;
 
-    mpc_manifest<mpc_int> mani = {};
+    mpc_manifest<mpc_int> mani(com.security());
     keller_shuffle(com, sz, &mani, len, all_participants(com.n));
 
     com.clear_run_mani();
@@ -157,7 +158,7 @@ static BenchmarkResult run_keller_based_our_shuffle(mpc_comm<mpc_int>& com, int 
     r.sz = sz;
     r.len = len;
 
-    mpc_manifest<mpc_int> mani = {};
+    mpc_manifest<mpc_int> mani(com.security());
     keller_based_our_shuffle(com, sz, &mani, len);
 
     com.clear_run_mani();
@@ -200,6 +201,7 @@ int main(int argc, char* argv[]) {
     mpi::communicator world;
 
     std::string protocol;
+    security_model security = security_model::semi_honest;
     int sz = 0;
     int len = 0;
 
@@ -207,6 +209,8 @@ int main(int argc, char* argv[]) {
         std::string arg = argv[i];
         if (arg == "--protocol" && i + 1 < argc) {
             protocol = argv[++i];
+        } else if (arg == "--security" && i + 1 < argc) {
+            security = parse_security_model(argv[++i]);
         } else if (arg == "--sz" && i + 1 < argc) {
             sz = std::stoi(argv[++i]);
         } else if (arg == "--len" && i + 1 < argc) {
@@ -228,13 +232,13 @@ int main(int argc, char* argv[]) {
 
     if (protocol.empty() || sz <= 0 || len <= 0) {
         if (world.rank() == 0) {
-            std::cerr << "Usage: mpiexec -n 5 benchmark_shuffle --protocol <name> --sz <n> --len <m>\n"
+            std::cerr << "Usage: mpiexec -n 5 benchmark_shuffle --protocol <name> --security <semi_honest|malicious> --sz <n> --len <m>\n"
                       << "  Protocols: keller_shuffle, keller_based_our_shuffle\n";
         }
         return 1;
     }
 
-    mpc_comm<mpc_int> com(env, world);
+    mpc_comm<mpc_int> com(env, world, security);
 
     try {
         BenchmarkResult r;
