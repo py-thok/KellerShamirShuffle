@@ -6,6 +6,7 @@
 
 #include <chrono>
 #include <ctime>
+#include <functional>
 #include <iostream>
 #include <stdexcept>
 #include <string>
@@ -32,21 +33,14 @@ using mpc_int = field_int_128;
 static constexpr double NET_TRANS_RATE = 1e8;
 static constexpr double NET_DELAY = 0.02;
 
-static std::vector<int> all_participants(int n) {
-    std::vector<int> participants;
-    participants.reserve(n);
-    for (int i = 0; i < n; ++i) participants.push_back(i);
-    return participants;
-}
-
 struct BenchmarkResult {
     std::string protocol;
     int sz = 0;
     int len = 0;
-    size_t offline_comm = 0;
-    size_t online_comm = 0;
-    size_t offline_round = 0;
-    size_t online_round = 0;
+    double offline_comm = 0;
+    double online_comm = 0;
+    double offline_round = 0;
+    double online_round = 0;
     double offline_time_sec = 0;
     double online_time_sec = 0;
     double wall_clock_sec = 0;
@@ -61,6 +55,22 @@ static void print_csv(const BenchmarkResult& r) {
               << r.offline_time_sec << "," << r.online_time_sec << ","
               << total << "," << r.wall_clock_sec << ","
               << r.status << "\n";
+}
+
+static double average_across_parties(const mpi::communicator& world, double value) {
+    double sum = 0;
+    mpi::all_reduce(world, value, sum, std::plus<double>());
+    return sum / world.size();
+}
+
+static void average_result_across_parties(const mpi::communicator& world, BenchmarkResult& r) {
+    r.offline_comm = average_across_parties(world, r.offline_comm);
+    r.online_comm = average_across_parties(world, r.online_comm);
+    r.offline_round = average_across_parties(world, r.offline_round);
+    r.online_round = average_across_parties(world, r.online_round);
+    r.offline_time_sec = average_across_parties(world, r.offline_time_sec);
+    r.online_time_sec = average_across_parties(world, r.online_time_sec);
+    r.wall_clock_sec = average_across_parties(world, r.wall_clock_sec);
 }
 
 static BenchmarkResult run_my_shuffle(mpc_comm<mpc_int>& com, int sz, int len,
@@ -115,7 +125,7 @@ static BenchmarkResult run_keller_shuffle(mpc_comm<mpc_int>& com, int sz, int le
     r.len = len;
 
     mpc_manifest<mpc_int> mani(com.security());
-    keller_shuffle(com, sz, &mani, len, all_participants(com.n));
+    keller_shuffle(com, sz, &mani, len);
 
     com.clear_run_mani();
     std::clock_t t0 = std::clock();
@@ -260,6 +270,7 @@ int main(int argc, char* argv[]) {
 
         auto wall_end = std::chrono::high_resolution_clock::now();
         r.wall_clock_sec = std::chrono::duration<double>(wall_end - wall_start).count();
+        average_result_across_parties(world, r);
 
         if (world.rank() == 0) {
             print_csv(r);

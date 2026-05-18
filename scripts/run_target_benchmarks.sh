@@ -14,9 +14,9 @@ SECURITY_MODEL="semi_honest"
 OUTPUT_PROTOCOLS=("keller_shuffle" "keller_based_our_shuffle")
 BENCHMARK_PROTOCOLS=("keller_shuffle" "keller_based_our_shuffle")
 PARTY_CASES=(3 6 9 12 15)
-SIZE_CASES=(1024 4096 16384 65536 262144)
+SIZE_CASES=(16384 65536 262144 1048576 4194304)
 FIXED_LEN=1
-FIXED_SIZE=4096
+FIXED_SIZE=65536
 FIXED_PARTIES=3
 RUN_PARTY_SWEEP=1
 RUN_SIZE_SWEEP=1
@@ -26,8 +26,8 @@ usage() {
 Usage: $0 [options]
 
 Run two benchmark suites and write one CSV per (n, sz, len):
-  1. n = 3,6,9,12,15 ; sz = 4096 ; len = 1
-  2. n = 3 ; sz = 1024,4096,16384,65536,262144 ; len = 1
+  1. n = 3,6,9,12,15 ; sz = 65536 ; len = 1
+  2. n = 3 ; sz = 16384,65536,262144,1048576,4194304 ; len = 1
 
 CSV columns are:
   protocol,sz,len,offline_comm,online_comm,offline_round,online_round,
@@ -39,7 +39,7 @@ Options:
   --time-limit SEC    Timeout per benchmark process (default: 3600)
   --party-cases LIST  Override party sweep list, comma-separated
   --size-cases LIST   Override size sweep list, comma-separated
-  --fixed-size SZ     Override fixed size for party sweep (default: 4096)
+  --fixed-size SZ     Override fixed size for party sweep (default: 65536)
   --fixed-parties N   Override fixed party count for size sweep (default: 3)
   --len L             Override len for both sweeps (default: 1)
   --security MODEL    Security model for benchmark_shuffle: semi_honest or malicious (default: semi_honest)

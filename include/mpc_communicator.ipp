@@ -213,7 +213,7 @@ void mpc_comm<mpc_int>::share_malicious(int who, mpc_int val[], size_t sz, mpc_m
 	const size_t pack_width = static_cast<size_t>(deg + 1);
 	const size_t group_count = (sz + pack_width - 1) / pack_width;
 	if (mani) {
-		mani->cnt_round += static_cast<size_t>(n + 2);
+		mani->cnt_round += 3;
 		if (who == me) {
 			mani->cnt_comm += static_cast<size_t>(n - 1) * group_count * pack_width * sizeof(mpc_int);
 		}
@@ -221,7 +221,7 @@ void mpc_comm<mpc_int>::share_malicious(int who, mpc_int val[], size_t sz, mpc_m
 		mani->cnt_comm += static_cast<size_t>(n - 1) * sizeof(mpc_int);
 		return;
 	}
-	runtime_mani->cnt_round += static_cast<size_t>(n + 2);
+	runtime_mani->cnt_round += 3;
 	const size_t coeff_count = group_count * pack_width;
 	std::vector<mpc_int> f_coeff(coeff_count);
 
@@ -628,10 +628,10 @@ void mpc_comm<mpc_int>::recon_malicious(int who, mpc_int val[], size_t sz, mpc_m
 	(void)who;
 	expand_buffer(sz, mani);
 	if (mani) {
-		mani->cnt_round += static_cast<size_t>(n);
+		mani->cnt_round += 1;
 		return;
 	}
-	runtime_mani->cnt_round += static_cast<size_t>(n);
+	runtime_mani->cnt_round += 1;
 
 	std::copy_n(val, sz, buf[me].data());
 	for (int fr(0); fr != n; ++fr) {
@@ -798,10 +798,10 @@ void mpc_comm<mpc_int>::recon2_malicious(int who, mpc_int val[], size_t sz, mpc_
 	(void)who;
 	expand_buffer(sz, mani);
 	if (mani) {
-		mani->cnt_round += static_cast<size_t>(n);
+		mani->cnt_round += 1;
 		return;
 	}
-	runtime_mani->cnt_round += static_cast<size_t>(n);
+	runtime_mani->cnt_round += 1;
 
 	std::copy_n(val, sz, buf[me].data());
 	for (int fr(0); fr != n; ++fr) {
@@ -1236,16 +1236,23 @@ void mpc_comm<mpc_int>::prepare_rand(size_t sz, mpc_manifest<mpc_int>* mani) {
 		if (mani) {
 			mani->cnt_rand += sz;
 			std::vector<mpc_int> dummy(sz);
+			mpc_manifest<mpc_int> parallel_mani(security_);
 			for (int dealer = 0; dealer != n; ++dealer) {
-				share_malicious(dealer, dummy.data(), sz, mani);
+				mpc_manifest<mpc_int> dealer_mani(security_);
+				share_malicious(dealer, dummy.data(), sz, &dealer_mani);
+				parallel_mani.parallel(dealer_mani);
 			}
+			mani->sum_up(parallel_mani);
 			return;
 		}
 		runtime_mani->cnt_rand += sz;
 		rand.resize(rand.size() + sz);
 		mpc_int* pout = &rand[rand.size() - sz];
 		std::fill(pout, pout + sz, mpc_int(0));
+		mpc_manifest<mpc_int> saved_mani = *runtime_mani;
+		mpc_manifest<mpc_int> parallel_mani(security_);
 		for (int dealer = 0; dealer != n; ++dealer) {
+			clear_run_mani();
 			std::vector<mpc_int> contribution(sz, mpc_int(0));
 			if (me == dealer) {
 				for (size_t i = 0; i != sz; ++i) {
@@ -1256,7 +1263,10 @@ void mpc_comm<mpc_int>::prepare_rand(size_t sz, mpc_manifest<mpc_int>* mani) {
 			for (size_t i = 0; i != sz; ++i) {
 				pout[i] += contribution[i];
 			}
+			parallel_mani.parallel(*runtime_mani);
 		}
+		*runtime_mani = saved_mani;
+		runtime_mani->sum_up(parallel_mani);
 		return;
 	}
 	size_t seglen(sz / n);
@@ -1355,16 +1365,23 @@ void mpc_comm<mpc_int>::prepare_rand_double(size_t sz, mpc_manifest<mpc_int>* ma
 		if (mani) {
 			mani->cnt_rand_double += sz;
 			std::vector<mpc_int> dummy(sz);
+			mpc_manifest<mpc_int> parallel_mani(security_);
 			for (int dealer = 0; dealer != n; ++dealer) {
-				share_malicious(dealer, dummy.data(), sz, mani);
+				mpc_manifest<mpc_int> dealer_mani(security_);
+				share_malicious(dealer, dummy.data(), sz, &dealer_mani);
+				parallel_mani.parallel(dealer_mani);
 			}
+			mani->sum_up(parallel_mani);
 			return;
 		}
 		runtime_mani->cnt_rand_double += sz;
 		rand_double.resize(rand_double.size() + 2 * sz);
 		mpc_int* pout = &rand_double[rand_double.size() - 2 * sz];
 		std::vector<mpc_int> r(sz, mpc_int(0));
+		mpc_manifest<mpc_int> saved_mani = *runtime_mani;
+		mpc_manifest<mpc_int> parallel_mani(security_);
 		for (int dealer = 0; dealer != n; ++dealer) {
+			clear_run_mani();
 			std::vector<mpc_int> contribution(sz, mpc_int(0));
 			if (me == dealer) {
 				for (size_t i = 0; i != sz; ++i) {
@@ -1375,7 +1392,10 @@ void mpc_comm<mpc_int>::prepare_rand_double(size_t sz, mpc_manifest<mpc_int>* ma
 			for (size_t i = 0; i != sz; ++i) {
 				r[i] += contribution[i];
 			}
+			parallel_mani.parallel(*runtime_mani);
 		}
+		*runtime_mani = saved_mani;
+		runtime_mani->sum_up(parallel_mani);
 		for (size_t i = 0; i != sz; ++i) {
 			pout[i << 1] = r[i];
 			pout[i << 1 | 1] = r[i];

@@ -74,17 +74,29 @@ Note that since the code is based on Shamir secret sharing, `MPI_NUM_PARTIES` mu
 
 **Option A — Using the Make targets:**
 
-Two preset target-benchmark configurations are available:
+The main benchmark targets are:
 
 | Target | Description |
 |--------|-------------|
-| `make run_benchmarks_n` | Vary **n** = 3, 6, 9, 12, 15 with **sz** = 4096 and **len** = 1 |
-| `make run_benchmarks_sz` | Vary **sz** = 1024, 4096, 16384, 65536, 262144 with **n** = 3 and **len** = 1 |
+| `make benchmark-semi` | Run both semi-honest sweeps and write `results/summary_semi_honest.md` |
+| `make benchmark-mali` | Run both malicious sweeps and write `results/malicious/summary_malicious.md` |
+| `make benchmark` | Run semi-honest and malicious benchmarks sequentially |
 
 ```bash
-make run_benchmarks_n     # scaling by number of parties
-make run_benchmarks_sz    # scaling by number of rows
+make benchmark-semi
+make benchmark-mali
+make benchmark
 ```
+
+Semi-honest sweeps:
+
+- Fix **n** = 3 and scale **sz** = 2^14, 2^16, 2^18, 2^20, 2^22.
+- Fix **sz** = 2^16 and scale **n** = 3, 6, 9, 12, 15.
+
+Malicious sweeps:
+
+- Fix **n** = 3 and scale **sz** = 2^10, 2^12, 2^14, 2^16, 2^18.
+- Fix **sz** = 2^12 and scale **n** = 3, 6, 9, 12, 15.
 
 **Option B — Using the script directly:**
 
@@ -94,8 +106,8 @@ make run_benchmarks_sz    # scaling by number of rows
 
 This compares:
 
-- `keller_shuffle`: Keller permutation protocol serially executed as the baseline
-- `keller_based_our_shuffle`: Keller permutation + the semi-honest transformation in our paper.
+- `keller_shuffle`: Keller permutation protocol as the baseline. Keller has no tunable benchmark parameter, so the summaries report a single baseline row.
+- `keller_based_our_shuffle`: Keller permutation + our linear shuffle transformation, with semi-honest or malicious behavior selected by `--security`.
 
 **Optional arguments:**
 - `--time-limit SEC` — Timeout per (sz, len) run (default: 3600)
@@ -112,7 +124,7 @@ This compares:
 ```
 
 Results from `run_target_benchmarks.sh` are written under `results/`, typically named `n{N}_sz{SZ}_len{LEN}.csv`.
-Malicious runs use a security suffix such as `n{N}_sz{SZ}_len{LEN}_malicious.csv`.
+Malicious runs from `run_malicious_benchmarks.sh` are written under `results/malicious/`.
 
 ### Interpret results
 
@@ -122,6 +134,8 @@ Each CSV contains columns:
 - `offline_round`, `online_round`
 - `offline_time_sec`, `online_time_sec`, `total_time_sec`, `wall_clock_sec`
 - `status` (OK, TIMEOUT, SKIP, etc.)
+
+Communication and round counts are reported as the average per party: the benchmark sums the local counters over all MPI ranks and divides by `n`.
 
 ---
 

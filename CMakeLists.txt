@@ -186,29 +186,30 @@ target_sources(benchmark_shuffle PRIVATE
     src/Benes_network.cpp
 )
 set_target_properties(benchmark_shuffle PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR})
+find_package(Python3 REQUIRED COMPONENTS Interpreter)
 
 # Benchmark settings for scripts/run_target_benchmarks.sh
 set(BENCHMARK_TIME_LIMIT "3600" CACHE STRING "Time limit for benchmarks (seconds)" FORCE)
 set(BENCHMARK_SECURITY "semi_honest" CACHE STRING "Security model for benchmarks (semi_honest or malicious)")
 
-# Benchmark 1: vary number of parties, fix sz=4096 and len=1
+# Benchmark 1: vary number of parties, fix sz=2^16 and len=1
 set(BENCHMARK_PARTY_LIST "3,6,9,12,15" CACHE STRING "n values for run_benchmarks_n" FORCE)
 add_custom_target(run_benchmarks_n
     COMMAND bash ${CMAKE_SOURCE_DIR}/scripts/run_target_benchmarks.sh
         --only-party-sweep
         --party-cases "${BENCHMARK_PARTY_LIST}"
-        --fixed-size "4096"
+        --fixed-size "65536"
         --len "1"
         --security "${BENCHMARK_SECURITY}"
         --time-limit "${BENCHMARK_TIME_LIMIT}"
         --build-dir ${CMAKE_BINARY_DIR}
     DEPENDS benchmark_shuffle
     WORKING_DIRECTORY ${CMAKE_BINARY_DIR}
-    COMMENT "Running target benchmarks: vary n (3,6,9,12,15), sz=4096, len=1"
+    COMMENT "Running target benchmarks: vary n (3,6,9,12,15), sz=65536, len=1"
 )
 
 # Benchmark 2: vary sz, fix n=3 and len=1
-set(BENCHMARK_SZ_LIST "1024,4096,16384,65536,262144" CACHE STRING "sz values for run_benchmarks_sz" FORCE)
+set(BENCHMARK_SZ_LIST "16384,65536,262144,1048576,4194304" CACHE STRING "sz values for run_benchmarks_sz" FORCE)
 add_custom_target(run_benchmarks_sz
     COMMAND bash ${CMAKE_SOURCE_DIR}/scripts/run_target_benchmarks.sh
         --only-size-sweep
@@ -220,7 +221,137 @@ add_custom_target(run_benchmarks_sz
         --build-dir ${CMAKE_BINARY_DIR}
     DEPENDS benchmark_shuffle
     WORKING_DIRECTORY ${CMAKE_BINARY_DIR}
-    COMMENT "Running target benchmarks: vary sz (1024..262144), n=3, len=1"
+    COMMENT "Running target benchmarks: vary sz (2^14..2^22), n=3, len=1"
+)
+
+# Malicious benchmark presets use smaller defaults because the checked
+# primitives and malicious shuffle verification are substantially heavier.
+set(MALICIOUS_BENCHMARK_TIME_LIMIT "7200" CACHE STRING "Time limit for malicious benchmarks (seconds)")
+set(MALICIOUS_BENCHMARK_PARTY_LIST "3,6,9,12,15" CACHE STRING "n values for run_malicious_benchmarks_n" FORCE)
+set(MALICIOUS_BENCHMARK_SZ_LIST "1024,4096,16384,65536,262144" CACHE STRING "sz values for run_malicious_benchmarks_sz" FORCE)
+
+add_custom_target(run_malicious_benchmarks_n
+    COMMAND bash ${CMAKE_SOURCE_DIR}/scripts/run_malicious_benchmarks.sh
+        --only-party-sweep
+        --party-cases "${MALICIOUS_BENCHMARK_PARTY_LIST}"
+        --fixed-size "4096"
+        --len "1"
+        --time-limit "${MALICIOUS_BENCHMARK_TIME_LIMIT}"
+        --build-dir ${CMAKE_BINARY_DIR}
+    DEPENDS benchmark_shuffle
+    WORKING_DIRECTORY ${CMAKE_BINARY_DIR}
+    COMMENT "Running malicious benchmarks: vary n (3,6,9,12,15), sz=4096, len=1"
+)
+
+add_custom_target(run_malicious_benchmarks_sz
+    COMMAND bash ${CMAKE_SOURCE_DIR}/scripts/run_malicious_benchmarks.sh
+        --only-size-sweep
+        --size-cases "${MALICIOUS_BENCHMARK_SZ_LIST}"
+        --fixed-parties "3"
+        --len "1"
+        --time-limit "${MALICIOUS_BENCHMARK_TIME_LIMIT}"
+        --build-dir ${CMAKE_BINARY_DIR}
+    DEPENDS benchmark_shuffle
+    WORKING_DIRECTORY ${CMAKE_BINARY_DIR}
+    COMMENT "Running malicious benchmarks: vary sz (2^10..2^18), n=3, len=1"
+)
+
+add_custom_target(run_malicious_benchmarks_smoke
+    COMMAND bash ${CMAKE_SOURCE_DIR}/scripts/run_malicious_benchmarks.sh
+        --smoke
+        --time-limit "${MALICIOUS_BENCHMARK_TIME_LIMIT}"
+        --build-dir ${CMAKE_BINARY_DIR}
+    DEPENDS benchmark_shuffle
+    WORKING_DIRECTORY ${CMAKE_BINARY_DIR}
+    COMMENT "Running malicious benchmark smoke cases"
+)
+
+add_custom_target(benchmark-semi
+    COMMAND bash ${CMAKE_SOURCE_DIR}/scripts/run_target_benchmarks.sh
+        --party-cases "${BENCHMARK_PARTY_LIST}"
+        --size-cases "${BENCHMARK_SZ_LIST}"
+        --fixed-size "65536"
+        --fixed-parties "3"
+        --len "1"
+        --security "semi_honest"
+        --time-limit "${BENCHMARK_TIME_LIMIT}"
+        --build-dir ${CMAKE_BINARY_DIR}
+    COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/scripts/summarize_benchmarks.py
+        --input-dir ${CMAKE_SOURCE_DIR}/results
+        --output ${CMAKE_SOURCE_DIR}/results/summary_semi_honest.md
+        --title "Semi-honest benchmark summary"
+        --size-cases "${BENCHMARK_SZ_LIST}"
+        --size-fixed-parties "3"
+        --party-cases "${BENCHMARK_PARTY_LIST}"
+        --party-fixed-size "65536"
+        --len "1"
+    DEPENDS benchmark_shuffle
+    WORKING_DIRECTORY ${CMAKE_BINARY_DIR}
+    COMMENT "Running full semi-honest benchmarks"
+)
+
+add_custom_target(benchmark-mali
+    COMMAND bash ${CMAKE_SOURCE_DIR}/scripts/run_malicious_benchmarks.sh
+        --party-cases "${MALICIOUS_BENCHMARK_PARTY_LIST}"
+        --size-cases "${MALICIOUS_BENCHMARK_SZ_LIST}"
+        --fixed-size "4096"
+        --fixed-parties "3"
+        --len "1"
+        --time-limit "${MALICIOUS_BENCHMARK_TIME_LIMIT}"
+        --build-dir ${CMAKE_BINARY_DIR}
+    COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/scripts/summarize_benchmarks.py
+        --input-dir ${CMAKE_SOURCE_DIR}/results/malicious
+        --output ${CMAKE_SOURCE_DIR}/results/malicious/summary_malicious.md
+        --title "Malicious benchmark summary"
+        --size-cases "${MALICIOUS_BENCHMARK_SZ_LIST}"
+        --size-fixed-parties "3"
+        --party-cases "${MALICIOUS_BENCHMARK_PARTY_LIST}"
+        --party-fixed-size "4096"
+        --len "1"
+    DEPENDS benchmark_shuffle
+    WORKING_DIRECTORY ${CMAKE_BINARY_DIR}
+    COMMENT "Running full malicious benchmarks"
+)
+
+add_custom_target(benchmark
+    COMMAND bash ${CMAKE_SOURCE_DIR}/scripts/run_target_benchmarks.sh
+        --party-cases "${BENCHMARK_PARTY_LIST}"
+        --size-cases "${BENCHMARK_SZ_LIST}"
+        --fixed-size "65536"
+        --fixed-parties "3"
+        --len "1"
+        --security "semi_honest"
+        --time-limit "${BENCHMARK_TIME_LIMIT}"
+        --build-dir ${CMAKE_BINARY_DIR}
+    COMMAND bash ${CMAKE_SOURCE_DIR}/scripts/run_malicious_benchmarks.sh
+        --party-cases "${MALICIOUS_BENCHMARK_PARTY_LIST}"
+        --size-cases "${MALICIOUS_BENCHMARK_SZ_LIST}"
+        --fixed-size "4096"
+        --fixed-parties "3"
+        --len "1"
+        --time-limit "${MALICIOUS_BENCHMARK_TIME_LIMIT}"
+        --build-dir ${CMAKE_BINARY_DIR}
+    COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/scripts/summarize_benchmarks.py
+        --input-dir ${CMAKE_SOURCE_DIR}/results
+        --output ${CMAKE_SOURCE_DIR}/results/summary_semi_honest.md
+        --title "Semi-honest benchmark summary"
+        --size-cases "${BENCHMARK_SZ_LIST}"
+        --size-fixed-parties "3"
+        --party-cases "${BENCHMARK_PARTY_LIST}"
+        --party-fixed-size "65536"
+        --len "1"
+    COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/scripts/summarize_benchmarks.py
+        --input-dir ${CMAKE_SOURCE_DIR}/results/malicious
+        --output ${CMAKE_SOURCE_DIR}/results/malicious/summary_malicious.md
+        --title "Malicious benchmark summary"
+        --size-cases "${MALICIOUS_BENCHMARK_SZ_LIST}"
+        --size-fixed-parties "3"
+        --party-cases "${MALICIOUS_BENCHMARK_PARTY_LIST}"
+        --party-fixed-size "4096"
+        --len "1"
+    DEPENDS benchmark_shuffle
+    WORKING_DIRECTORY ${CMAKE_BINARY_DIR}
+    COMMENT "Running all semi-honest and malicious benchmarks"
 )
 
 add_custom_target(clean_benchmarks

@@ -117,6 +117,18 @@ TEST_F(KellerBasedShuffleTest, MaliciousPrepareThenShuffle) {
     EXPECT_EQ(sorted_plain, sorted_val);
 }
 
+TEST_F(KellerBasedShuffleTest, MaliciousPrepareUsesParallelPowerTableRounds) {
+    const int sz = 64;
+    const int len = 1;
+
+    mpc_comm<mpc_int> malicious_com(*g_env, *g_world, security_model::malicious);
+    mpc_manifest<mpc_int> mani(security_model::malicious);
+    keller_based_our_shuffle(malicious_com, sz, &mani, len);
+    malicious_com.prepare(mani, false, false);
+
+    EXPECT_LT(malicious_com.runtime_mani->cnt_round, 300u);
+}
+
 TEST_F(KellerBasedShuffleTest, MaliciousDetectsCorruptedPartialVerificationDigest) {
     const int sz = 8;
     const int len = 1;

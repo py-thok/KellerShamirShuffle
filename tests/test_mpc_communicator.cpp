@@ -160,7 +160,7 @@ TEST_F(MpcCommunicatorTest, MaliciousShareManifestUsesPackedBatches) {
         expected_comm += static_cast<size_t>(malicious_com.n - 1) *
             group_count * pack_width * sizeof(mpc_int);
     }
-    EXPECT_EQ(mani.cnt_round, static_cast<size_t>(malicious_com.n + 2));
+    EXPECT_EQ(mani.cnt_round, 3u);
     EXPECT_EQ(mani.cnt_comm, expected_comm);
 }
 
@@ -245,6 +245,18 @@ TEST_F(MpcCommunicatorTest, MaliciousPrepareFetchRand) {
     std::vector<mpc_int> r(4);
     malicious_com.fetch_rand(4, r.data());
     malicious_com.recon(r.data(), r.size());
+}
+
+TEST_F(MpcCommunicatorTest, MaliciousPrepareRandRoundsUseParallelDealers) {
+    mpc_comm<mpc_int> malicious_com(*g_env, *g_world, security_model::malicious);
+    const size_t expected_rounds = 3;
+
+    malicious_com.prepare_rand(4);
+    EXPECT_EQ(malicious_com.runtime_mani->cnt_round, expected_rounds);
+
+    malicious_com.clear_run_mani();
+    malicious_com.prepare_rand_double(4);
+    EXPECT_EQ(malicious_com.runtime_mani->cnt_round, expected_rounds);
 }
 
 TEST_F(MpcCommunicatorTest, MaliciousPrepareFetchRandBit) {

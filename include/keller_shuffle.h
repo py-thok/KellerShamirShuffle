@@ -56,9 +56,11 @@ namespace keller_shuffle_detail {
 	using keller_pool_key = std::pair<int, int>;  // (sz, len)
 
 	inline std::vector<int> default_keller_participants(int n, int thres) {
+		(void)thres;
 		std::vector<int> participants;
-		participants.reserve(thres + 1);
-		for (int i = 0; i <= thres; ++i) {
+		const int majority = n / 2 + 1;
+		participants.reserve(majority);
+		for (int i = 0; i != majority; ++i) {
 			participants.push_back(i);
 		}
 		return participants;
@@ -83,8 +85,8 @@ namespace keller_shuffle_detail {
 				throw std::runtime_error("keller_shuffle: participant index out of range");
 			}
 		}
-		if ((int)normalized.size() < thres + 1) {
-			throw std::runtime_error("keller_shuffle: participant subset must contain at least t+1 parties");
+		if ((int)normalized.size() <= n / 2) {
+			throw std::runtime_error("keller_shuffle: participant subset must contain an honest majority");
 		}
 		return normalized;
 	}

@@ -9,6 +9,7 @@
 
 #pragma once
 
+#include <algorithm>
 #include <map>
 #include <queue>
 #include <string>
@@ -35,12 +36,13 @@ struct keller_based_shuffle_handle {
 	vectors<mpc_int> local_z;
 	vectors<mpc_int> local_z2;
 	std::vector<int> local_perm;
+	std::vector<int> participants;
 	std::vector<std::vector<mpc_int>> c_powers;
 	std::vector<std::vector<mpc_int>> d;
 	bool has_local_z = false;
 
 	bool valid() const {
-		if (sz <= 0 || len <= 0 || local_perm.empty()
+		if (sz <= 0 || len <= 0 || participants.empty()
 			|| r1.size() == 0 || pi_last_r_last.size() == 0) {
 			return false;
 		}
@@ -69,11 +71,19 @@ namespace keller_based_shuffle_detail {
 		return get_pool_map<mpc_int>()[com];
 	}
 
-	inline std::vector<int> all_participants(int n) {
+	inline std::vector<int> majority_participants(int n) {
 		std::vector<int> participants;
-		participants.reserve(n);
-		for (int i = 0; i != n; ++i) participants.push_back(i);
+		const int majority = n / 2 + 1;
+		participants.reserve(majority);
+		for (int i = 0; i != majority; ++i) participants.push_back(i);
 		return participants;
+	}
+
+	inline int participant_index(const std::vector<int>& participants, int party) {
+		for (size_t idx = 0; idx != participants.size(); ++idx) {
+			if (participants[idx] == party) return static_cast<int>(idx);
+		}
+		return -1;
 	}
 
 	template <typename mpc_int>
@@ -90,6 +100,59 @@ namespace keller_based_shuffle_detail {
 	}
 
 	template <typename mpc_int>
+	std::vector<mpc_int> compute_power_table_parallel(
+		mpc_comm<mpc_int>& com, const mpc_int& c, int sz) {
+		std::vector<mpc_int> powers(sz, mpc_int(1));
+		if (sz <= 1) return powers;
+		powers[1] = c;
+		if (sz == 2) return powers;
+
+		const size_t width = static_cast<size_t>(sz);
+		std::vector<mpc_int> scan(width, c);
+		scan[width - 1] = mpc_int(1);
+
+		for (size_t stride = 1; stride < width; stride <<= 1) {
+			const size_t pairs = width / (stride << 1);
+			std::vector<mpc_int> lhs(pairs), rhs(pairs), prod(pairs);
+			for (size_t block = 0; block != pairs; ++block) {
+				const size_t base = block * (stride << 1);
+				lhs[block] = scan[base + stride - 1];
+				rhs[block] = scan[base + (stride << 1) - 1];
+			}
+			com.mul(lhs.data(), rhs.data(), prod.data(), prod.size());
+			for (size_t block = 0; block != pairs; ++block) {
+				const size_t base = block * (stride << 1);
+				scan[base + (stride << 1) - 1] = prod[block];
+			}
+		}
+
+		scan[width - 1] = mpc_int(1);
+		for (size_t stride = width >> 1;; stride >>= 1) {
+			const size_t pairs = width / (stride << 1);
+			std::vector<mpc_int> lhs(pairs), rhs(pairs), prod(pairs);
+			for (size_t block = 0; block != pairs; ++block) {
+				const size_t base = block * (stride << 1);
+				const size_t left = base + stride - 1;
+				const size_t right = base + (stride << 1) - 1;
+				lhs[block] = scan[left];
+				rhs[block] = scan[right];
+				scan[left] = scan[right];
+			}
+			com.mul(lhs.data(), rhs.data(), prod.data(), prod.size());
+			for (size_t block = 0; block != pairs; ++block) {
+				const size_t base = block * (stride << 1);
+				scan[base + (stride << 1) - 1] = prod[block];
+			}
+			if (stride == 1) break;
+		}
+
+		for (int row = 0; row != sz; ++row) {
+			powers[row] = scan[static_cast<size_t>(row)];
+		}
+		return powers;
+	}
+
+	template <typename mpc_int>
 	void instantiate_semi_honest_resources(mpc_comm<mpc_int>& com,
 		keller_based_shuffle_handle<mpc_int>& h,
 		const keller_shuffle_handle<mpc_int>& perm_handle) {
@@ -97,31 +160,46 @@ namespace keller_based_shuffle_detail {
 		const int sz = h.sz;
 		const int len = h.len;
 		const size_t total = static_cast<size_t>(sz) * len;
-		std::vector<vectors<mpc_int>> r(n), pi_r(n);
-		for (int party = 0; party != n; ++party) {
-			r[party].init(sz, len);
-			pi_r[party].init(sz, len);
-			com.fetch_rand(total, r[party].data());
+		const std::vector<int>& participants = h.participants;
+		const int k = static_cast<int>(participants.size());
+		std::vector<vectors<mpc_int>> r(k), pi_r(k);
+		mpc_manifest<mpc_int> saved_perm_stage = *com.runtime_mani;
+		mpc_manifest<mpc_int> parallel_perm_stage(com.security());
+		for (int idx = 0; idx != k; ++idx) {
+			com.clear_run_mani();
+			r[idx].init(sz, len);
+			pi_r[idx].init(sz, len);
+			com.fetch_rand(total, r[idx].data());
 			for (size_t pos = 0; pos != total; ++pos) {
-				pi_r[party].at(pos) = r[party].at(pos);
+				pi_r[idx].at(pos) = r[idx].at(pos);
 			}
 			keller_shuffle_detail::keller_permute_row_online(
-				com, pi_r[party], perm_handle.perm_precomputed[party]);
+				com, pi_r[idx], perm_handle.perm_precomputed[idx]);
+			parallel_perm_stage.parallel(*com.runtime_mani);
 		}
+		*com.runtime_mani = saved_perm_stage;
+		com.runtime_mani->sum_up(parallel_perm_stage);
 
 		h.r1 = r[0];
-		h.pi_last_r_last = pi_r[n - 1];
-		for (int party = 1; party != n; ++party) {
+		h.pi_last_r_last = pi_r[k - 1];
+		mpc_manifest<mpc_int> saved_open_stage = *com.runtime_mani;
+		mpc_manifest<mpc_int> parallel_open_stage(com.security());
+		for (int idx = 1; idx != k; ++idx) {
+			const int party = participants[idx];
+			com.clear_run_mani();
 			vectors<mpc_int> z_i(sz, len);
 			for (size_t pos = 0; pos != total; ++pos) {
-				z_i.at(pos) = pi_r[party - 1].at(pos) - r[party].at(pos);
+				z_i.at(pos) = pi_r[idx - 1].at(pos) - r[idx].at(pos);
 			}
 			com.recon_for(party, z_i.data(), total);
 			if (com.me == party) {
 				h.local_z = z_i;
 				h.has_local_z = true;
 			}
+			parallel_open_stage.parallel(*com.runtime_mani);
 		}
+		*com.runtime_mani = saved_open_stage;
+		com.runtime_mani->sum_up(parallel_open_stage);
 	}
 
 	template <typename mpc_int>
@@ -135,44 +213,82 @@ namespace keller_based_shuffle_detail {
 		h.malicious = true;
 		h.beta = com.fetch_rand();
 
-		std::vector<vectors<mpc_int>> r(n), rprime(n), beta_r(n), pi_r(n), pi_rprime(n);
-		for (int party = 0; party != n; ++party) {
-			r[party].init(sz, len);
-			rprime[party].init(sz, len);
-			beta_r[party].init(sz, len);
-			pi_r[party].init(sz, len);
-			pi_rprime[party].init(sz, len);
-			com.fetch_rand(total, r[party].data());
-			com.fetch_rand(total, rprime[party].data());
+		const std::vector<int>& participants = h.participants;
+		const int k = static_cast<int>(participants.size());
+		std::vector<vectors<mpc_int>> r(k), rprime(k), beta_r(k), pi_r(k), pi_rprime(k);
+		mpc_manifest<mpc_int> saved_first_stage = *com.runtime_mani;
+		mpc_manifest<mpc_int> parallel_first_stage(com.security());
+		for (int idx = 0; idx != k; ++idx) {
+			com.clear_run_mani();
+			r[idx].init(sz, len);
+			rprime[idx].init(sz, len);
+			beta_r[idx].init(sz, len);
+			pi_r[idx].init(sz, len);
+			pi_rprime[idx].init(sz, len);
+			com.fetch_rand(total, r[idx].data());
+			com.fetch_rand(total, rprime[idx].data());
+
+			mpc_manifest<mpc_int> saved_party_stage = *com.runtime_mani;
+			mpc_manifest<mpc_int> parallel_party_stage(com.security());
+
+			com.clear_run_mani();
 			std::vector<mpc_int> beta_vec(total, h.beta);
-			com.mul(r[party].data(), beta_vec.data(), beta_r[party].data(), total);
-			for (size_t pos = 0; pos != total; ++pos) {
-				pi_r[party].at(pos) = r[party].at(pos);
-				pi_rprime[party].at(pos) = rprime[party].at(pos);
+			com.mul(r[idx].data(), beta_vec.data(), beta_r[idx].data(), total);
+			parallel_party_stage.parallel(*com.runtime_mani);
+
+			com.clear_run_mani();
+			vectors<mpc_int> paired(sz, 2 * len);
+			for (int row = 0; row != sz; ++row) {
+				for (int col = 0; col != len; ++col) {
+					const size_t pos = static_cast<size_t>(row) * len + col;
+					paired[row][col] = r[idx].at(pos);
+					paired[row][len + col] = rprime[idx].at(pos);
+				}
 			}
 			keller_shuffle_detail::keller_permute_row_online(
-				com, pi_r[party], perm_handle.perm_precomputed[party]);
-			keller_shuffle_detail::keller_permute_row_online(
-				com, pi_rprime[party], perm_handle.perm_precomputed[party]);
+				com, paired, perm_handle.perm_precomputed[idx]);
+			for (int row = 0; row != sz; ++row) {
+				for (int col = 0; col != len; ++col) {
+					const size_t pos = static_cast<size_t>(row) * len + col;
+					pi_r[idx].at(pos) = paired[row][col];
+					pi_rprime[idx].at(pos) = paired[row][len + col];
+				}
+			}
+			parallel_party_stage.parallel(*com.runtime_mani);
+
+			*com.runtime_mani = saved_party_stage;
+			com.runtime_mani->sum_up(parallel_party_stage);
+			parallel_first_stage.parallel(*com.runtime_mani);
 		}
+		*com.runtime_mani = saved_first_stage;
+		com.runtime_mani->sum_up(parallel_first_stage);
 
 		h.r1 = r[0];
 		h.beta_r1 = beta_r[0];
 		h.r1_prime = rprime[0];
-		h.pi_last_r_last = pi_r[n - 1];
-		h.pi_last_rprime_last = pi_rprime[n - 1];
+		h.pi_last_r_last = pi_r[k - 1];
+		h.pi_last_rprime_last = pi_rprime[k - 1];
 		h.c_powers.assign(n, {});
 		h.d.assign(n, {});
 
-		for (int party = 1; party != n; ++party) {
+		mpc_manifest<mpc_int> saved_link_stage = *com.runtime_mani;
+		mpc_manifest<mpc_int> parallel_link_stage(com.security());
+		for (int idx = 1; idx != k; ++idx) {
+			const int party = participants[idx];
+			com.clear_run_mani();
 			vectors<mpc_int> z1(sz, len), z2(sz, len), beta_z1(sz, len);
 			for (size_t pos = 0; pos != total; ++pos) {
-				z1.at(pos) = pi_r[party - 1].at(pos) - r[party].at(pos);
+				z1.at(pos) = pi_r[idx - 1].at(pos) - r[idx].at(pos);
 			}
+
+			mpc_manifest<mpc_int> saved_party_stage = *com.runtime_mani;
+			mpc_manifest<mpc_int> parallel_party_stage(com.security());
+
+			com.clear_run_mani();
 			std::vector<mpc_int> beta_vec(total, h.beta);
 			com.mul(z1.data(), beta_vec.data(), beta_z1.data(), total);
 			for (size_t pos = 0; pos != total; ++pos) {
-				z2.at(pos) = pi_rprime[party - 1].at(pos) - rprime[party].at(pos) + beta_z1.at(pos);
+				z2.at(pos) = pi_rprime[idx - 1].at(pos) - rprime[idx].at(pos) + beta_z1.at(pos);
 			}
 
 			std::vector<mpc_int> packed_z(total * 2);
@@ -190,13 +306,12 @@ namespace keller_based_shuffle_detail {
 				}
 				h.has_local_z = true;
 			}
+			parallel_party_stage.parallel(*com.runtime_mani);
 
-			h.c_powers[party].assign(sz, mpc_int(1));
+			com.clear_run_mani();
 			mpc_int c = com.fetch_rand();
-			if (sz > 1) h.c_powers[party][1] = c;
-			for (int row = 2; row != sz; ++row) {
-				h.c_powers[party][row] = com.mul(h.c_powers[party][row - 1], c);
-			}
+			h.c_powers[party] =
+				keller_based_shuffle_detail::compute_power_table_parallel(com, c, sz);
 
 			std::vector<mpc_int> coeff(total), prod(total);
 			for (int row = 0; row != sz; ++row) {
@@ -204,14 +319,21 @@ namespace keller_based_shuffle_detail {
 					coeff[static_cast<size_t>(row) * len + col] = h.c_powers[party][row];
 				}
 			}
-			com.mul(coeff.data(), pi_rprime[party - 1].data(), prod.data(), total);
+			com.mul(coeff.data(), pi_rprime[idx - 1].data(), prod.data(), total);
 			h.d[party].assign(len, mpc_int(0));
 			for (int row = 0; row != sz; ++row) {
 				for (int col = 0; col != len; ++col) {
 					h.d[party][col] += prod[static_cast<size_t>(row) * len + col];
 				}
 			}
+			parallel_party_stage.parallel(*com.runtime_mani);
+
+			*com.runtime_mani = saved_party_stage;
+			com.runtime_mani->sum_up(parallel_party_stage);
+			parallel_link_stage.parallel(*com.runtime_mani);
 		}
+		*com.runtime_mani = saved_link_stage;
+		com.runtime_mani->sum_up(parallel_link_stage);
 	}
 }
 
@@ -233,9 +355,9 @@ inline void instantiate_keller_based_shuffle_resources(mpc_comm<mpc_int>& com,
 	keller_based_shuffle_handle<mpc_int> h;
 	h.sz = sz;
 	h.len = len;
+	h.participants = keller_based_shuffle_detail::majority_participants(n);
 	keller_shuffle_handle<mpc_int> perm_handle =
-		instantiate_keller_shuffle_handle(com, sz, len,
-			keller_based_shuffle_detail::all_participants(n));
+		instantiate_keller_shuffle_handle(com, sz, len, h.participants);
 	h.local_perm = perm_handle.local_perm;
 	if (com.is_malicious()) {
 		keller_based_shuffle_detail::instantiate_malicious_resources(com, h, perm_handle);
@@ -263,20 +385,21 @@ inline void keller_based_shuffle_off(mpc_comm<mpc_int>& com, int sz,
 	mani->keller_based_shuffle_descriptors.push_back({sz, len});
 	const size_t total = static_cast<size_t>(sz) * len;
 	const size_t switches_per_layer = static_cast<size_t>(sz / 2);
+	const size_t participants = static_cast<size_t>(com.n / 2 + 1);
+	const size_t links = participants - 1;
 	if (!com.is_malicious()) {
-		mani->cnt_rand += static_cast<size_t>(com.n) * total;
-		mani->cnt_rand_double += static_cast<size_t>(com.n) * depth * switches_per_layer * len;
+		mani->cnt_rand += participants * total;
+		mani->cnt_rand_double += participants * depth * switches_per_layer * len;
 		return;
 	}
-	const size_t links = static_cast<size_t>(com.n - 1);
-	mani->cnt_rand += 1 + 2 * static_cast<size_t>(com.n) * total + links;
+	mani->cnt_rand += 1 + 2 * participants * total + links;
 	// Permuting both r_i and r'_i, plus beta*r_i, beta*z_i, c-power,
 	// d_i, partial verification, and online beta*x multiplications.
-	mani->cnt_rand_double += static_cast<size_t>(com.n) * depth * switches_per_layer;
-	mani->cnt_rand_double += 2 * static_cast<size_t>(com.n) * depth * switches_per_layer * len;
-	mani->cnt_rand_double += static_cast<size_t>(com.n) * total;
+	mani->cnt_rand_double += participants * depth * switches_per_layer;
+	mani->cnt_rand_double += 2 * participants * depth * switches_per_layer * len;
+	mani->cnt_rand_double += participants * total;
 	mani->cnt_rand_double += links * total;
-	mani->cnt_rand_double += links * (sz > 1 ? static_cast<size_t>(sz - 2) : 0);
+	mani->cnt_rand_double += links * (sz > 2 ? 2 * static_cast<size_t>(sz) - 2 : 0);
 	mani->cnt_rand_double += links * total;
 	mani->cnt_rand_double += links * total;
 	mani->cnt_rand_double += total;
@@ -299,7 +422,15 @@ inline void keller_based_shuffle_on(mpc_comm<mpc_int>& com, vectors<mpc_int>& va
 	if (val.num != static_cast<size_t>(sz) || val.len != static_cast<size_t>(h.len)) {
 		throw std::runtime_error("keller_based_shuffle_on: val shape mismatch");
 	}
-	if (com.me > 0 && !h.has_local_z) {
+	const std::vector<int>& participants = h.participants;
+	const int k = static_cast<int>(participants.size());
+	const int active_idx = keller_based_shuffle_detail::participant_index(participants, com.me);
+	const int first_party = participants.front();
+	const int last_party = participants.back();
+	if (active_idx >= 0 && h.local_perm.empty()) {
+		throw std::runtime_error("keller_based_shuffle_on: missing local permutation");
+	}
+	if (active_idx > 0 && !h.has_local_z) {
 		throw std::runtime_error("keller_based_shuffle_on: missing local z_i");
 	}
 
@@ -314,11 +445,11 @@ inline void keller_based_shuffle_on(mpc_comm<mpc_int>& com, vectors<mpc_int>& va
 			z1_pack[pos] = val.at(pos) - h.r1.at(pos);
 			z1_pack[total + pos] = beta_x.at(pos) - h.beta_r1.at(pos) - h.r1_prime.at(pos);
 		}
-		com.recon_for(0, z1_pack.data(), z1_pack.size());
+		com.recon_for(first_party, z1_pack.data(), z1_pack.size());
 
-		std::vector<std::vector<mpc_int>> y_history(com.n, std::vector<mpc_int>(total * 2));
+		std::vector<std::vector<mpc_int>> y_history(k, std::vector<mpc_int>(total * 2));
 		std::vector<mpc_int> y_prev(total * 2), y_curr(total * 2);
-		if (com.me == 0) {
+		if (active_idx == 0) {
 			vectors<mpc_int> tmp1(sz, h.len), tmp2(sz, h.len);
 			for (size_t pos = 0; pos != total; ++pos) {
 				tmp1.at(pos) = z1_pack[pos];
@@ -330,11 +461,11 @@ inline void keller_based_shuffle_on(mpc_comm<mpc_int>& com, vectors<mpc_int>& va
 				y_curr[pos] = tmp1.at(pos);
 				y_curr[total + pos] = tmp2.at(pos);
 			}
-			if (com.n > 1) {
-				com.send(1, 0, y_curr.data(), y_curr.size());
+			if (k > 1) {
+				com.send(participants[1], 0, y_curr.data(), y_curr.size());
 			}
-		} else if (com.me < com.n - 1) {
-			com.recv(com.me - 1, 0, y_prev.data(), y_prev.size());
+		} else if (active_idx > 0) {
+			com.recv(participants[active_idx - 1], 0, y_prev.data(), y_prev.size());
 			vectors<mpc_int> tmp1(sz, h.len), tmp2(sz, h.len);
 			for (size_t pos = 0; pos != total; ++pos) {
 				tmp1.at(pos) = h.local_z.at(pos) + y_prev[pos];
@@ -346,37 +477,31 @@ inline void keller_based_shuffle_on(mpc_comm<mpc_int>& com, vectors<mpc_int>& va
 				y_curr[pos] = tmp1.at(pos);
 				y_curr[total + pos] = tmp2.at(pos);
 			}
-			com.send(com.me + 1, 0, y_curr.data(), y_curr.size());
-		} else if (com.n > 1) {
-			com.recv(com.n - 2, 0, y_prev.data(), y_prev.size());
-			vectors<mpc_int> tmp1(sz, h.len), tmp2(sz, h.len);
-			for (size_t pos = 0; pos != total; ++pos) {
-				tmp1.at(pos) = h.local_z.at(pos) + y_prev[pos];
-				tmp2.at(pos) = h.local_z2.at(pos) + y_prev[total + pos];
-			}
-			keller_based_shuffle_detail::apply_public_perm_in_place(tmp1, h.local_perm);
-			keller_based_shuffle_detail::apply_public_perm_in_place(tmp2, h.local_perm);
-			for (size_t pos = 0; pos != total; ++pos) {
-				y_curr[pos] = tmp1.at(pos);
-				y_curr[total + pos] = tmp2.at(pos);
+			if (active_idx + 1 < k) {
+				com.send(participants[active_idx + 1], 0, y_curr.data(), y_curr.size());
 			}
 		}
 
-		for (int party = 0; party != com.n; ++party) {
+		for (int idx = 0; idx != k; ++idx) {
+			const int party = participants[idx];
 			if (com.me == party) {
-				y_history[party] = y_curr;
+				y_history[idx] = y_curr;
 			}
-			com.broadcast(y_history[party].data(), y_history[party].size(), party);
+			com.broadcast(y_history[idx].data(), y_history[idx].size(), party);
 		}
-		com.runtime_mani->cnt_round += static_cast<size_t>(com.n);
+		com.runtime_mani->cnt_round += static_cast<size_t>(k);
 
-		for (int next_party = 1; next_party != com.n; ++next_party) {
+		mpc_manifest<mpc_int> saved_verify_stage = *com.runtime_mani;
+		mpc_manifest<mpc_int> parallel_verify_stage(com.security());
+		for (int idx = 1; idx != k; ++idx) {
+			const int party = participants[idx];
+			com.clear_run_mani();
 			std::vector<mpc_int> coeff(total), value(total), prod(total);
-			const std::vector<mpc_int>& y = y_history[next_party - 1];
+			const std::vector<mpc_int>& y = y_history[idx - 1];
 			for (int row = 0; row != sz; ++row) {
 				for (int col = 0; col != h.len; ++col) {
 					size_t pos = static_cast<size_t>(row) * h.len + col;
-					coeff[pos] = h.c_powers[next_party][row];
+					coeff[pos] = h.c_powers[party][row];
 					value[pos] = h.beta * y[pos] - y[total + pos];
 				}
 			}
@@ -389,7 +514,7 @@ inline void keller_based_shuffle_on(mpc_comm<mpc_int>& com, vectors<mpc_int>& va
 				}
 			}
 			for (int col = 0; col != h.len; ++col) {
-				check[col] -= h.d[next_party][col];
+				check[col] -= h.d[party][col];
 			}
 			try {
 				com.recon(check.data(), check.size());
@@ -402,9 +527,11 @@ inline void keller_based_shuffle_on(mpc_comm<mpc_int>& com, vectors<mpc_int>& va
 					throw std::runtime_error("keller_based_our_shuffle malicious partial verification failed");
 				}
 			}
+			parallel_verify_stage.parallel(*com.runtime_mani);
 		}
 
-		std::vector<mpc_int>& y_final = y_history[com.n - 1];
+		com.clear_run_mani();
+		std::vector<mpc_int>& y_final = y_history[k - 1];
 		std::vector<mpc_int> final_check(total);
 		for (size_t pos = 0; pos != total; ++pos) {
 			final_check[pos] = h.beta * y_final[pos] - y_final[total + pos]
@@ -421,12 +548,15 @@ inline void keller_based_shuffle_on(mpc_comm<mpc_int>& com, vectors<mpc_int>& va
 				throw std::runtime_error("keller_based_our_shuffle malicious final verification failed");
 			}
 		}
+		parallel_verify_stage.parallel(*com.runtime_mani);
+		*com.runtime_mani = saved_verify_stage;
+		com.runtime_mani->sum_up(parallel_verify_stage);
 
 		std::vector<mpc_int> y_share(total);
-		if (com.me == com.n - 1) {
+		if (com.me == last_party) {
 			std::copy_n(y_final.data(), total, y_share.data());
 		}
-		com.share(com.n - 1, y_share.data(), total);
+		com.share(last_party, y_share.data(), total);
 		for (size_t pos = 0; pos != total; ++pos) {
 			val.at(pos) = y_share[pos] + h.pi_last_r_last.at(pos);
 		}
@@ -436,17 +566,17 @@ inline void keller_based_shuffle_on(mpc_comm<mpc_int>& com, vectors<mpc_int>& va
 	for (size_t pos = 0; pos != total; ++pos) {
 		val.at(pos) -= h.r1.at(pos);
 	}
-	com.recon_for(0, val.data(), total);
+	com.recon_for(first_party, val.data(), total);
 
 	std::vector<mpc_int> y_prev(total), y_curr(total);
-	if (com.me == 0) {
+	if (active_idx == 0) {
 		keller_based_shuffle_detail::apply_public_perm_in_place(val, h.local_perm);
 		for (size_t pos = 0; pos != total; ++pos) y_curr[pos] = val.at(pos);
-		if (com.n > 1) {
-			com.send(1, 0, y_curr.data(), total);
+		if (k > 1) {
+			com.send(participants[1], 0, y_curr.data(), total);
 		}
-	} else if (com.me < com.n - 1) {
-		com.recv(com.me - 1, 0, y_prev.data(), total);
+	} else if (active_idx > 0) {
+		com.recv(participants[active_idx - 1], 0, y_prev.data(), total);
 		for (size_t pos = 0; pos != total; ++pos) {
 			y_curr[pos] = h.local_z.at(pos) + y_prev[pos];
 		}
@@ -454,20 +584,13 @@ inline void keller_based_shuffle_on(mpc_comm<mpc_int>& com, vectors<mpc_int>& va
 		for (size_t pos = 0; pos != total; ++pos) tmp.at(pos) = y_curr[pos];
 		keller_based_shuffle_detail::apply_public_perm_in_place(tmp, h.local_perm);
 		for (size_t pos = 0; pos != total; ++pos) y_curr[pos] = tmp.at(pos);
-		com.send(com.me + 1, 0, y_curr.data(), total);
-	} else if (com.n > 1) {
-		com.recv(com.n - 2, 0, y_prev.data(), total);
-		for (size_t pos = 0; pos != total; ++pos) {
-			y_curr[pos] = h.local_z.at(pos) + y_prev[pos];
+		if (active_idx + 1 < k) {
+			com.send(participants[active_idx + 1], 0, y_curr.data(), total);
 		}
-		vectors<mpc_int> tmp(sz, h.len);
-		for (size_t pos = 0; pos != total; ++pos) tmp.at(pos) = y_curr[pos];
-		keller_based_shuffle_detail::apply_public_perm_in_place(tmp, h.local_perm);
-		for (size_t pos = 0; pos != total; ++pos) y_curr[pos] = tmp.at(pos);
 	}
 
-	com.runtime_mani->cnt_round += static_cast<size_t>(com.n);
-	com.broadcast(y_curr.data(), total, com.n - 1);
+	com.runtime_mani->cnt_round += static_cast<size_t>(k);
+	com.broadcast(y_curr.data(), total, last_party);
 	for (size_t pos = 0; pos != total; ++pos) {
 		val.at(pos) = y_curr[pos] + h.pi_last_r_last.at(pos);
 	}
