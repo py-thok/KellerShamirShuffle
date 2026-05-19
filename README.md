@@ -134,10 +134,3 @@ make check
 ```
 
 Requires GTest. Runs unit tests for MPC primitives and shuffle protocols.
-
-## Security Note
-
-The default benchmark path is `semi_honest`. The `keller_based_our_shuffle` protocol also has an experimental `malicious` path with online-chain verification.
-
-- Benchmark results are intended for protocol performance evaluation.
-- The repository has not undergone a formal malicious-security audit.
