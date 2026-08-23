@@ -4,6 +4,7 @@
  * - keller_based_our_shuffle: Keller permutation + semi-honest linear-online shuffle
  */
 
+#include <algorithm>
 #include <chrono>
 #include <ctime>
 #include <functional>
@@ -30,30 +31,36 @@ namespace mpi = boost::mpi;
 
 using mpc_int = field_int_128;
 
-static constexpr double NET_TRANS_RATE = 1e8;
-static constexpr double NET_DELAY = 0.02;
-
 struct BenchmarkResult {
     std::string protocol;
+    std::string security;
+    int n = 0;
     int sz = 0;
     int len = 0;
-    double offline_comm = 0;
-    double online_comm = 0;
-    double offline_round = 0;
-    double online_round = 0;
-    double offline_time_sec = 0;
-    double online_time_sec = 0;
-    double wall_clock_sec = 0;
+    int run_id = 1;
+    double offline_comm_avg_bytes = 0;
+    double online_comm_avg_bytes = 0;
+    double offline_comm_max_bytes = 0;
+    double online_comm_max_bytes = 0;
+    double offline_rounds_max = 0;
+    double online_rounds_max = 0;
+    double offline_cpu_avg_sec = 0;
+    double online_cpu_avg_sec = 0;
+    double offline_cpu_max_sec = 0;
+    double online_cpu_max_sec = 0;
+    double wall_clock_max_sec = 0;
     std::string status = "OK";
 };
 
 static void print_csv(const BenchmarkResult& r) {
-    double total = r.offline_time_sec + r.online_time_sec;
-    std::cout << r.protocol << "," << r.sz << "," << r.len << ","
-              << r.offline_comm << "," << r.online_comm << ","
-              << r.offline_round << "," << r.online_round << ","
-              << r.offline_time_sec << "," << r.online_time_sec << ","
-              << total << "," << r.wall_clock_sec << ","
+    std::cout << r.protocol << "," << r.security << "," << r.n << ","
+              << r.sz << "," << r.len << "," << r.run_id << ","
+              << r.offline_comm_avg_bytes << "," << r.online_comm_avg_bytes << ","
+              << r.offline_comm_max_bytes << "," << r.online_comm_max_bytes << ","
+              << r.offline_rounds_max << "," << r.online_rounds_max << ","
+              << r.offline_cpu_avg_sec << "," << r.online_cpu_avg_sec << ","
+              << r.offline_cpu_max_sec << "," << r.online_cpu_max_sec << ","
+              << r.wall_clock_max_sec << ","
               << r.status << "\n";
 }
 
@@ -63,14 +70,31 @@ static double average_across_parties(const mpi::communicator& world, double valu
     return sum / world.size();
 }
 
-static void average_result_across_parties(const mpi::communicator& world, BenchmarkResult& r) {
-    r.offline_comm = average_across_parties(world, r.offline_comm);
-    r.online_comm = average_across_parties(world, r.online_comm);
-    r.offline_round = average_across_parties(world, r.offline_round);
-    r.online_round = average_across_parties(world, r.online_round);
-    r.offline_time_sec = average_across_parties(world, r.offline_time_sec);
-    r.online_time_sec = average_across_parties(world, r.online_time_sec);
-    r.wall_clock_sec = average_across_parties(world, r.wall_clock_sec);
+static double maximum_across_parties(const mpi::communicator& world, double value) {
+    double maximum = 0;
+    mpi::all_reduce(world, value, maximum, mpi::maximum<double>());
+    return maximum;
+}
+
+static void reduce_result_across_parties(const mpi::communicator& world, BenchmarkResult& r) {
+    const double offline_comm = r.offline_comm_avg_bytes;
+    const double online_comm = r.online_comm_avg_bytes;
+    const double offline_rounds = r.offline_rounds_max;
+    const double online_rounds = r.online_rounds_max;
+    const double offline_cpu = r.offline_cpu_avg_sec;
+    const double online_cpu = r.online_cpu_avg_sec;
+
+    r.offline_comm_avg_bytes = average_across_parties(world, offline_comm);
+    r.online_comm_avg_bytes = average_across_parties(world, online_comm);
+    r.offline_comm_max_bytes = maximum_across_parties(world, offline_comm);
+    r.online_comm_max_bytes = maximum_across_parties(world, online_comm);
+    r.offline_rounds_max = maximum_across_parties(world, offline_rounds);
+    r.online_rounds_max = maximum_across_parties(world, online_rounds);
+    r.offline_cpu_avg_sec = average_across_parties(world, offline_cpu);
+    r.online_cpu_avg_sec = average_across_parties(world, online_cpu);
+    r.offline_cpu_max_sec = maximum_across_parties(world, offline_cpu);
+    r.online_cpu_max_sec = maximum_across_parties(world, online_cpu);
+    r.wall_clock_max_sec = maximum_across_parties(world, r.wall_clock_max_sec);
 }
 
 static BenchmarkResult run_my_shuffle(mpc_comm<mpc_int>& com, int sz, int len,
@@ -88,8 +112,8 @@ static BenchmarkResult run_my_shuffle(mpc_comm<mpc_int>& com, int sz, int len,
     com.prepare(mani, false, false);
     std::clock_t t1 = std::clock();
 
-    r.offline_comm = com.runtime_mani->cnt_comm;
-    r.offline_round = com.runtime_mani->cnt_round;
+    r.offline_comm_avg_bytes = com.runtime_mani->cnt_comm;
+    r.offline_rounds_max = com.runtime_mani->cnt_round;
     double offline_cpu = (t1 - t0) / static_cast<double>(CLOCKS_PER_SEC);
 
     std::vector<mpc_int> plain(sz * len);
@@ -109,12 +133,12 @@ static BenchmarkResult run_my_shuffle(mpc_comm<mpc_int>& com, int sz, int len,
     my_shuffle(com, val, sz);
     std::clock_t t3 = std::clock();
 
-    r.online_comm = com.runtime_mani->cnt_comm;
-    r.online_round = com.runtime_mani->cnt_round;
+    r.online_comm_avg_bytes = com.runtime_mani->cnt_comm;
+    r.online_rounds_max = com.runtime_mani->cnt_round;
     double online_cpu = (t3 - t2) / static_cast<double>(CLOCKS_PER_SEC);
 
-    r.offline_time_sec = offline_cpu + r.offline_comm / NET_TRANS_RATE + NET_DELAY * r.offline_round;
-    r.online_time_sec = online_cpu + r.online_comm / NET_TRANS_RATE + NET_DELAY * r.online_round;
+    r.offline_cpu_avg_sec = offline_cpu;
+    r.online_cpu_avg_sec = online_cpu;
     return r;
 }
 
@@ -132,8 +156,8 @@ static BenchmarkResult run_keller_shuffle(mpc_comm<mpc_int>& com, int sz, int le
     com.prepare(mani, false, false);
     std::clock_t t1 = std::clock();
 
-    r.offline_comm = com.runtime_mani->cnt_comm;
-    r.offline_round = com.runtime_mani->cnt_round;
+    r.offline_comm_avg_bytes = com.runtime_mani->cnt_comm;
+    r.offline_rounds_max = com.runtime_mani->cnt_round;
     double offline_cpu = (t1 - t0) / static_cast<double>(CLOCKS_PER_SEC);
 
     std::vector<mpc_int> plain(sz * len);
@@ -153,12 +177,12 @@ static BenchmarkResult run_keller_shuffle(mpc_comm<mpc_int>& com, int sz, int le
     keller_shuffle(com, val, sz);
     std::clock_t t3 = std::clock();
 
-    r.online_comm = com.runtime_mani->cnt_comm;
-    r.online_round = com.runtime_mani->cnt_round;
+    r.online_comm_avg_bytes = com.runtime_mani->cnt_comm;
+    r.online_rounds_max = com.runtime_mani->cnt_round;
     double online_cpu = (t3 - t2) / static_cast<double>(CLOCKS_PER_SEC);
 
-    r.offline_time_sec = offline_cpu + r.offline_comm / NET_TRANS_RATE + NET_DELAY * r.offline_round;
-    r.online_time_sec = online_cpu + r.online_comm / NET_TRANS_RATE + NET_DELAY * r.online_round;
+    r.offline_cpu_avg_sec = offline_cpu;
+    r.online_cpu_avg_sec = online_cpu;
     return r;
 }
 
@@ -176,8 +200,8 @@ static BenchmarkResult run_keller_based_our_shuffle(mpc_comm<mpc_int>& com, int 
     com.prepare(mani, false, false);
     std::clock_t t1 = std::clock();
 
-    r.offline_comm = com.runtime_mani->cnt_comm;
-    r.offline_round = com.runtime_mani->cnt_round;
+    r.offline_comm_avg_bytes = com.runtime_mani->cnt_comm;
+    r.offline_rounds_max = com.runtime_mani->cnt_round;
     double offline_cpu = (t1 - t0) / static_cast<double>(CLOCKS_PER_SEC);
 
     std::vector<mpc_int> plain(sz * len);
@@ -197,12 +221,12 @@ static BenchmarkResult run_keller_based_our_shuffle(mpc_comm<mpc_int>& com, int 
     keller_based_our_shuffle(com, val, sz);
     std::clock_t t3 = std::clock();
 
-    r.online_comm = com.runtime_mani->cnt_comm;
-    r.online_round = com.runtime_mani->cnt_round;
+    r.online_comm_avg_bytes = com.runtime_mani->cnt_comm;
+    r.online_rounds_max = com.runtime_mani->cnt_round;
     double online_cpu = (t3 - t2) / static_cast<double>(CLOCKS_PER_SEC);
 
-    r.offline_time_sec = offline_cpu + r.offline_comm / NET_TRANS_RATE + NET_DELAY * r.offline_round;
-    r.online_time_sec = online_cpu + r.online_comm / NET_TRANS_RATE + NET_DELAY * r.online_round;
+    r.offline_cpu_avg_sec = offline_cpu;
+    r.online_cpu_avg_sec = online_cpu;
     return r;
 }
 
@@ -214,6 +238,7 @@ int main(int argc, char* argv[]) {
     security_model security = security_model::semi_honest;
     int sz = 0;
     int len = 0;
+    int run_id = 1;
 
     for (int i = 1; i < argc; ++i) {
         std::string arg = argv[i];
@@ -225,6 +250,8 @@ int main(int argc, char* argv[]) {
             sz = std::stoi(argv[++i]);
         } else if (arg == "--len" && i + 1 < argc) {
             len = std::stoi(argv[++i]);
+        } else if (arg == "--run-id" && i + 1 < argc) {
+            run_id = std::stoi(argv[++i]);
         }
     }
 
@@ -240,9 +267,9 @@ int main(int argc, char* argv[]) {
         return 1;
     }
 
-    if (protocol.empty() || sz <= 0 || len <= 0) {
+    if (protocol.empty() || sz <= 0 || len <= 0 || run_id <= 0) {
         if (world.rank() == 0) {
-            std::cerr << "Usage: mpiexec -n 5 benchmark_shuffle --protocol <name> --security <semi_honest|malicious> --sz <n> --len <m>\n"
+            std::cerr << "Usage: mpiexec -n 5 benchmark_shuffle --protocol <name> --security <semi_honest|malicious> --sz <n> --len <m> [--run-id <positive integer>]\n"
                       << "  Protocols: keller_shuffle, keller_based_our_shuffle\n";
         }
         return 1;
@@ -269,8 +296,11 @@ int main(int argc, char* argv[]) {
         }
 
         auto wall_end = std::chrono::high_resolution_clock::now();
-        r.wall_clock_sec = std::chrono::duration<double>(wall_end - wall_start).count();
-        average_result_across_parties(world, r);
+        r.security = to_string(security);
+        r.n = world.size();
+        r.run_id = run_id;
+        r.wall_clock_max_sec = std::chrono::duration<double>(wall_end - wall_start).count();
+        reduce_result_across_parties(world, r);
 
         if (world.rank() == 0) {
             print_csv(r);
@@ -279,8 +309,11 @@ int main(int argc, char* argv[]) {
         if (world.rank() == 0) {
             BenchmarkResult err;
             err.protocol = protocol;
+            err.security = to_string(security);
+            err.n = world.size();
             err.sz = sz;
             err.len = len;
+            err.run_id = run_id;
             err.status = std::string("ERROR:") + e.what();
             std::cerr << "ERROR: " << e.what() << std::endl;
             print_csv(err);

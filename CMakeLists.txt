@@ -188,9 +188,15 @@ target_sources(benchmark_shuffle PRIVATE
 set_target_properties(benchmark_shuffle PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR})
 find_package(Python3 REQUIRED COMPONENTS Interpreter)
 
+add_test(
+    NAME network_sweep_model_tests
+    COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tests/test_expand_network_sweeps.py
+)
+
 # Benchmark settings for scripts/run_target_benchmarks.sh
 set(BENCHMARK_TIME_LIMIT "3600" CACHE STRING "Time limit for benchmarks (seconds)" FORCE)
 set(BENCHMARK_SECURITY "semi_honest" CACHE STRING "Security model for benchmarks (semi_honest or malicious)")
+set(NETWORK_BENCHMARK_REPETITIONS "3" CACHE STRING "Raw repetitions for benchmark-network-sweeps")
 
 # Benchmark 1: vary number of parties, fix sz=2^16 and len=1
 set(BENCHMARK_PARTY_LIST "3,6,9,12,15" CACHE STRING "n values for run_benchmarks_n" FORCE)
@@ -352,6 +358,15 @@ add_custom_target(benchmark
     DEPENDS benchmark_shuffle
     WORKING_DIRECTORY ${CMAKE_BINARY_DIR}
     COMMENT "Running all semi-honest and malicious benchmarks"
+)
+
+add_custom_target(benchmark-network-sweeps
+    COMMAND bash ${CMAKE_SOURCE_DIR}/scripts/run_all_network_benchmarks.sh
+        --build-dir ${CMAKE_BINARY_DIR}
+        --repetitions "${NETWORK_BENCHMARK_REPETITIONS}"
+    DEPENDS benchmark_shuffle
+    WORKING_DIRECTORY ${CMAKE_BINARY_DIR}
+    COMMENT "Running raw benchmarks and expanding MiB/s-based network sweeps"
 )
 
 add_custom_target(clean_benchmarks

@@ -3,10 +3,13 @@
 import argparse
 import csv
 import os
+import statistics
 from typing import Dict, List, Optional
 
 
 OURS_PROTOCOL = "keller_based_our_shuffle"
+CANONICAL_BANDWIDTH_BYTES_SEC = 80 * 1024 * 1024
+CANONICAL_RTT_SEC = 0.060
 
 
 def parse_list(value: str) -> List[int]:
@@ -22,20 +25,53 @@ def read_rows(path: str) -> List[Dict[str, str]]:
         return list(csv.DictReader(handle))
 
 
+def median(rows: List[Dict[str, str]], key: str) -> str:
+    values = [float(row[key]) for row in rows if row.get(key, "")]
+    return format(statistics.median(values), ".12g") if values else ""
+
+
+def aggregate_protocol(rows: List[Dict[str, str]], protocol: str) -> Optional[Dict[str, str]]:
+    candidates = [row for row in rows if row.get("protocol") == protocol]
+    ok = [row for row in candidates if row.get("status") == "OK"]
+    if not ok:
+        return candidates[0] if candidates else None
+
+    result = {
+        "protocol": protocol,
+        "status": "OK",
+        "offline_comm": median(ok, "offline_comm_avg_bytes"),
+        "online_comm": median(ok, "online_comm_avg_bytes"),
+        "offline_round": median(ok, "offline_rounds_max"),
+        "online_round": median(ok, "online_rounds_max"),
+    }
+    offline_times = []
+    online_times = []
+    for row in ok:
+        offline_times.append(
+            float(row["offline_cpu_max_sec"])
+            + float(row["offline_comm_max_bytes"]) / CANONICAL_BANDWIDTH_BYTES_SEC
+            + float(row["offline_rounds_max"]) * CANONICAL_RTT_SEC
+        )
+        online_times.append(
+            float(row["online_cpu_max_sec"])
+            + float(row["online_comm_max_bytes"]) / CANONICAL_BANDWIDTH_BYTES_SEC
+            + float(row["online_rounds_max"]) * CANONICAL_RTT_SEC
+        )
+    result["offline_time_sec"] = format(statistics.median(offline_times), ".12g")
+    result["online_time_sec"] = format(statistics.median(online_times), ".12g")
+    result["total_time_sec"] = format(
+        statistics.median([a + b for a, b in zip(offline_times, online_times)]), ".12g"
+    )
+    return result
+
+
 def choose_baseline(rows: List[Dict[str, str]]) -> Optional[Dict[str, str]]:
-    candidates = [row for row in rows if row.get("protocol") != OURS_PROTOCOL]
-    ok_candidates = [row for row in candidates if row.get("status") == "OK"]
-    pool = ok_candidates if ok_candidates else candidates
-    if not pool:
-        return None
-    return pool[0]
+    protocols = [row.get("protocol", "") for row in rows if row.get("protocol") != OURS_PROTOCOL]
+    return aggregate_protocol(rows, protocols[0]) if protocols else None
 
 
 def choose_ours(rows: List[Dict[str, str]]) -> Optional[Dict[str, str]]:
-    for row in rows:
-        if row.get("protocol") == OURS_PROTOCOL:
-            return row
-    return None
+    return aggregate_protocol(rows, OURS_PROTOCOL)
 
 
 def render_value(row: Optional[Dict[str, str]], key: str) -> str:
@@ -91,7 +127,13 @@ def render_markdown(title: str, rows: List[List[str]]) -> str:
         "total_time_sec",
         "status",
     ]
-    lines = [f"# {title}", "", "|" + "|".join(headers) + "|"]
+    lines = [
+        f"# {title}",
+        "",
+        "Modeled time uses 80 MiB/s bandwidth and 60 ms RTT; repeated raw runs are summarized by their median.",
+        "",
+        "|" + "|".join(headers) + "|",
+    ]
     lines.append("|" + "|".join(["---"] * len(headers)) + "|")
     for row in rows:
         lines.append("|" + "|".join(row) + "|")

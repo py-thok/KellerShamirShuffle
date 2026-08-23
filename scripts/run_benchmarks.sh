@@ -84,7 +84,7 @@ mkdir -p "$OUTPUT_DIR"
 SZ_LIST=($(printf '%s\n' "${SZ_LIST[@]}" | sort -n))
 LEN_LIST=($(printf '%s\n' "${LEN_LIST[@]}" | sort -n))
 
-CSV_HEADER="protocol,sz,len,offline_comm,online_comm,offline_round,online_round,offline_time_sec,online_time_sec,total_time_sec,wall_clock_sec,status"
+CSV_HEADER="protocol,security,n,sz,len,run_id,offline_comm_avg_bytes,online_comm_avg_bytes,offline_comm_max_bytes,online_comm_max_bytes,offline_rounds_max,online_rounds_max,offline_cpu_avg_sec,online_cpu_avg_sec,offline_cpu_max_sec,online_cpu_max_sec,wall_clock_max_sec,status"
 
 # Track failed (sz, len) per protocol: "sz1:len1 sz2:len2 ..."
 declare -A PROTOCOL_FAILURES
@@ -122,12 +122,12 @@ run_one() {
     # Use mpiexec --timeout so MPI processes are cleanly terminated; timeout -k 2 as backup
     output=$(timeout -k 2 "$TIME_LIMIT" env OMPI_ALLOW_RUN_AS_ROOT=1 OMPI_ALLOW_RUN_AS_ROOT_CONFIRM=1 \
         mpiexec --timeout "$TIME_LIMIT" -n "$N_PARTIES" "$BENCHMARK_BIN" \
-        --protocol "$protocol" --sz "$sz" --len "$len" 2>/dev/null)
+        --protocol "$protocol" --sz "$sz" --len "$len" --run-id 1 2>/dev/null)
     exit_code=$?
     set -e
     # 124 = timeout(1) killed; 110 = mpiexec ETIMEDOUT
     if [[ $exit_code -eq 124 ]] || [[ $exit_code -eq 110 ]]; then
-        echo "$protocol,$sz,$len,0,0,0,0,0,0,0,0,TIMEOUT"
+        echo "$protocol,semi_honest,$N_PARTIES,$sz,$len,1,0,0,0,0,0,0,0,0,0,0,0,TIMEOUT"
         return 1
     elif [[ -n "$output" ]]; then
         local line
@@ -142,7 +142,7 @@ run_one() {
         fi
     fi
     # No valid output (crash, kill, malformed, etc.)
-    echo "$protocol,$sz,$len,0,0,0,0,0,0,0,0,UNEXPECTED_ERROR"
+    echo "$protocol,semi_honest,$N_PARTIES,$sz,$len,1,0,0,0,0,0,0,0,0,0,0,0,UNEXPECTED_ERROR"
     return 1
 }
 
@@ -157,7 +157,7 @@ for sz in "${SZ_LIST[@]}"; do
         echo "$CSV_HEADER" > "$CSV_FILE"
         for protocol in "${PROTOCOLS[@]}"; do
             if has_strictly_smaller_failure "$protocol" "$sz" "$len"; then
-                echo "$protocol,$sz,$len,0,0,0,0,0,0,0,0,EXPECTING_TIMEOUT" >> "$CSV_FILE"
+                echo "$protocol,semi_honest,$N_PARTIES,$sz,$len,1,0,0,0,0,0,0,0,0,0,0,0,EXPECTING_TIMEOUT" >> "$CSV_FILE"
                 continue
             fi
             if run_one "$protocol" "$sz" "$len" >> "$CSV_FILE"; then

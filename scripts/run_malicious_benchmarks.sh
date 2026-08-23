@@ -9,6 +9,7 @@ BUILD_DIR=""
 OUTPUT_DIR="${PROJECT_ROOT}/results/malicious"
 TIME_LIMIT=7200
 FORCE=0
+REPETITIONS=1
 
 OUTPUT_PROTOCOLS=("keller_shuffle" "keller_based_our_shuffle")
 BENCHMARK_PROTOCOLS=("keller_shuffle" "keller_based_our_shuffle")
@@ -34,8 +35,12 @@ Each case runs:
   - keller_based_our_shuffle --security malicious
 
 CSV columns are:
-  protocol,sz,len,offline_comm,online_comm,offline_round,online_round,
-  offline_time_sec,online_time_sec,total_time_sec,wall_clock_sec,status
+  protocol,security,n,sz,len,run_id,
+  offline_comm_avg_bytes,online_comm_avg_bytes,
+  offline_comm_max_bytes,online_comm_max_bytes,
+  offline_rounds_max,online_rounds_max,
+  offline_cpu_avg_sec,online_cpu_avg_sec,
+  offline_cpu_max_sec,online_cpu_max_sec,wall_clock_max_sec,status
 
 Options:
   --build-dir DIR     Path containing benchmark_shuffle
@@ -49,6 +54,7 @@ Options:
   --only-party-sweep  Run only the party-count sweep
   --only-size-sweep   Run only the size sweep
   --smoke             Run quick sanity cases: (n=3,sz=64,len=1) and (n=5,sz=64,len=1)
+  --repetitions N     Independent raw executions per protocol and base case (default: 1)
   --force             Overwrite existing CSV files
   --help              Show this message
 EOF
@@ -102,6 +108,10 @@ while [[ $# -gt 0 ]]; do
             SMOKE=1
             shift
             ;;
+        --repetitions)
+            REPETITIONS="${2:-}"
+            shift 2
+            ;;
         --force)
             FORCE=1
             shift
@@ -127,6 +137,11 @@ if [[ $SMOKE -eq 1 ]]; then
     RUN_SIZE_SWEEP=0
 fi
 
+if ! [[ "$REPETITIONS" =~ ^[1-9][0-9]*$ ]]; then
+    echo "ERROR: --repetitions must be a positive integer" >&2
+    exit 1
+fi
+
 if [[ -z "$BUILD_DIR" ]]; then
     if [[ -x "${PROJECT_ROOT}/build/benchmark_shuffle" ]]; then
         BUILD_DIR="${PROJECT_ROOT}/build"
@@ -144,7 +159,7 @@ fi
 
 mkdir -p "$OUTPUT_DIR"
 
-CSV_HEADER="protocol,sz,len,offline_comm,online_comm,offline_round,online_round,offline_time_sec,online_time_sec,total_time_sec,wall_clock_sec,status"
+CSV_HEADER="protocol,security,n,sz,len,run_id,offline_comm_avg_bytes,online_comm_avg_bytes,offline_comm_max_bytes,online_comm_max_bytes,offline_rounds_max,online_rounds_max,offline_cpu_avg_sec,online_cpu_avg_sec,offline_cpu_max_sec,online_cpu_max_sec,wall_clock_max_sec,status"
 
 run_one() {
     local n="$1"
@@ -152,17 +167,19 @@ run_one() {
     local benchmark_protocol="$3"
     local sz="$4"
     local len="$5"
+    local run_id="$6"
     local output exit_code
 
     set +e
     output=$(timeout -k 2 "$TIME_LIMIT" env OMPI_ALLOW_RUN_AS_ROOT=1 OMPI_ALLOW_RUN_AS_ROOT_CONFIRM=1 \
         mpiexec --timeout "$TIME_LIMIT" -n "$n" "$BENCHMARK_BIN" \
-        --protocol "$benchmark_protocol" --security malicious --sz "$sz" --len "$len" 2>/dev/null)
+        --protocol "$benchmark_protocol" --security malicious --sz "$sz" --len "$len" \
+        --run-id "$run_id" 2>/dev/null)
     exit_code=$?
     set -e
 
     if [[ $exit_code -eq 124 ]] || [[ $exit_code -eq 110 ]]; then
-        echo "$output_protocol,$sz,$len,0,0,0,0,0,0,0,0,TIMEOUT"
+        echo "$output_protocol,malicious,$n,$sz,$len,$run_id,0,0,0,0,0,0,0,0,0,0,0,TIMEOUT"
         return 1
     fi
 
@@ -177,7 +194,7 @@ run_one() {
         fi
     fi
 
-    echo "$output_protocol,$sz,$len,0,0,0,0,0,0,0,0,UNEXPECTED_ERROR"
+    echo "$output_protocol,malicious,$n,$sz,$len,$run_id,0,0,0,0,0,0,0,0,0,0,0,UNEXPECTED_ERROR"
     return 1
 }
 
@@ -186,6 +203,7 @@ run_case() {
     local sz="$2"
     local len="$3"
     local csv_file="${OUTPUT_DIR}/n${n}_sz${sz}_len${len}.csv"
+    local tmp_file="${csv_file}.tmp"
 
     if [[ $FORCE -eq 0 && -s "$csv_file" ]]; then
         echo "Skipping n=$n sz=$sz len=$len (already exists: $csv_file)"
@@ -193,10 +211,13 @@ run_case() {
     fi
 
     echo "Benchmarking malicious n=$n sz=$sz len=$len -> $csv_file"
-    echo "$CSV_HEADER" > "$csv_file"
-    for idx in "${!OUTPUT_PROTOCOLS[@]}"; do
-        run_one "$n" "${OUTPUT_PROTOCOLS[$idx]}" "${BENCHMARK_PROTOCOLS[$idx]}" "$sz" "$len" >> "$csv_file" || true
+    echo "$CSV_HEADER" > "$tmp_file"
+    for run_id in $(seq 1 "$REPETITIONS"); do
+        for idx in "${!OUTPUT_PROTOCOLS[@]}"; do
+            run_one "$n" "${OUTPUT_PROTOCOLS[$idx]}" "${BENCHMARK_PROTOCOLS[$idx]}" "$sz" "$len" "$run_id" >> "$tmp_file" || true
+        done
     done
+    mv -f "$tmp_file" "$csv_file"
 }
 
 if [[ $RUN_PARTY_SWEEP -eq 1 ]]; then

@@ -57,11 +57,13 @@ The main benchmark targets are:
 | `make benchmark-semi` | Run both semi-honest sweeps and write `results/summary_semi_honest.md` |
 | `make benchmark-mali` | Run both malicious sweeps and write `results/malicious/summary_malicious.md` |
 | `make benchmark` | Run semi-honest and malicious benchmarks sequentially |
+| `make benchmark-network-sweeps` | Measure raw costs and expand all MiB/s-based RTT and bandwidth settings |
 
 ```bash
 make benchmark-semi
 make benchmark-mali
 make benchmark
+make benchmark-network-sweeps
 ```
 
 Semi-honest sweeps:
@@ -91,6 +93,7 @@ This compares:
 - `--party-cases LIST` — Override the `n` sweep
 - `--size-cases LIST` — Override the `sz` sweep
 - `--security MODEL` — Run `semi_honest` or `malicious` benchmark paths (default: `semi_honest`)
+- `--repetitions N` — Independent raw executions per protocol and base case (default: `1`)
 - `--force` — Re-run even if result files already exist
 
 **Example:**
@@ -103,16 +106,50 @@ Results from `run_target_benchmarks.sh` are written under `results/`, typically 
 Malicious runs from `run_malicious_benchmarks.sh` are written under `results/malicious/`.
 Generated benchmark CSV and summary files are local artifacts. The `results/` directory is ignored by Git and is not tracked in the repository.
 
-### Interpret results
+### Raw measurements and modeled network sweeps
 
-Each CSV contains columns:
-- `protocol`, `sz`, `len`
-- `offline_comm`, `online_comm` (bytes)
-- `offline_round`, `online_round`
-- `offline_time_sec`, `online_time_sec`, `total_time_sec`, `wall_clock_sec`
-- `status` (OK, TIMEOUT, SKIP, etc.)
+The benchmark binary records computation time, communication volume, and
+sequential communication rounds without hard-coding a network setting. Raw CSV
+files contain:
 
-Communication and round counts are reported as the average per party: the benchmark sums the local counters over all MPI ranks and divides by `n`.
+- protocol, security model, party count, shape, and repetition ID;
+- average and maximum bytes sent across parties;
+- maximum sequential communication rounds;
+- average and maximum process CPU time across parties; and
+- maximum unshaped local wall-clock time.
+
+Run the complete raw benchmark and derive every configured network setting with:
+
+```bash
+bash scripts/run_all_network_benchmarks.sh --build-dir build --repetitions 3
+```
+
+Use `--print-plan` to inspect every base case and network setting without running
+the benchmark. Network settings are versioned in `config/network_sweeps.csv`.
+Bandwidth uses MiB/s throughout, where `1 MiB = 1024^2 bytes`.
+
+For each offline or online phase, the projected latency is
+
+```text
+maximum CPU time
++ maximum bytes sent / (bandwidth_MiBps * 1024^2)
++ maximum sequential rounds * RTT_ms / 1000
+```
+
+Projected outputs are written as long-form CSV files under
+`results/projected/{semi_honest,malicious}/`:
+
+- `rtt_sweep.csv`
+- `bandwidth_sweep.csv`
+- `canonical_80MiBps_60ms.csv`
+
+These are analytical projections from raw local measurements, not separate
+Linux `tc` executions. The common `(80 MiB/s, 0.5 ms)` anchor intentionally
+appears in both sweep files.
+
+Communication tables use average bytes per party. Projected latency uses the
+maximum bytes, rounds, and CPU time across parties to approximate the critical
+path.
 
 ---
 
