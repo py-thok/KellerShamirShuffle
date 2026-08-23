@@ -2,6 +2,12 @@
 
 This is the code for paper *Free Linear Online Phase for Secure Multiparty Shuffle*.
 
+## Repository history
+
+This repository was split from the `semi-honest-keller` branch of
+[`GJCPP/MaliciousShamirShuffle`](https://github.com/GJCPP/MaliciousShamirShuffle)
+at commit `10402c1ffe63f73386ef8c81988682650dc8f7bc`.
+
 The code implements Shamir secret sharing schemes with shuffle protocols built around Keller-style permutation backends.
 
 The default benchmark path is semi-honest. The repository also contains an experimental malicious-security path for the Keller-based shuffle protocol. Please note that this code has not undergone a formal security audit and is intended for research and experimental purposes only.
