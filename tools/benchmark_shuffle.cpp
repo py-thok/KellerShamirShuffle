@@ -275,9 +275,8 @@ int main(int argc, char* argv[]) {
         return 1;
     }
 
-    mpc_comm<mpc_int> com(env, world, security);
-
     try {
+        mpc_comm<mpc_int> com(env, world, security);
         BenchmarkResult r;
         auto wall_start = std::chrono::high_resolution_clock::now();
         com.clear_resource();

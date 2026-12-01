@@ -172,7 +172,7 @@ run_one() {
 
     set +e
     output=$(timeout -k 2 "$TIME_LIMIT" env OMPI_ALLOW_RUN_AS_ROOT=1 OMPI_ALLOW_RUN_AS_ROOT_CONFIRM=1 \
-        mpiexec --timeout "$TIME_LIMIT" -n "$n" "$BENCHMARK_BIN" \
+        python3 "$SCRIPT_DIR/run_signed_mpi.py" --timeout "$TIME_LIMIT" -n "$n" "$BENCHMARK_BIN" \
         --protocol "$benchmark_protocol" --security malicious --sz "$sz" --len "$len" \
         --run-id "$run_id" 2>/dev/null)
     exit_code=$?

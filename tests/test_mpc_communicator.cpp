@@ -5,6 +5,7 @@
  */
 
 #include <gtest/gtest.h>
+#include <numeric>
 #include <boost/mpi.hpp>
 
 #include "global.h"
@@ -95,7 +96,8 @@ TEST_F(MpcCommunicatorTest, MaliciousSubsetRecon) {
     mpc_comm<mpc_int> malicious_com(*g_env, *g_world, security_model::malicious);
     std::vector<mpc_int> vals = {1, 2, 3, 4, 5, 6};
     malicious_com.share(0, vals.data(), vals.size());
-    std::vector<int> who = {0, 1, 2};
+    std::vector<int> who(malicious_com.thres + 1);
+    std::iota(who.begin(), who.end(), 0);
     malicious_com.recon(who, vals.data(), vals.size());
     for (size_t i = 0; i != vals.size(); ++i) {
         EXPECT_EQ(vals[i], static_cast<int>(i + 1));
@@ -143,25 +145,26 @@ TEST_F(MpcCommunicatorTest, MaliciousShareReconPackedBatchBoundaries) {
     }
 }
 
-TEST_F(MpcCommunicatorTest, MaliciousShareManifestUsesPackedBatches) {
+TEST_F(MpcCommunicatorTest, MaliciousShareManifestMatchesIndependentSharings) {
     mpc_comm<mpc_int> malicious_com(*g_env, *g_world, security_model::malicious);
     const size_t pack_width = static_cast<size_t>(malicious_com.thres + 1);
     const size_t sz = 3 * pack_width + 1;
-    const size_t group_count = (sz + pack_width - 1) / pack_width;
     std::vector<mpc_int> vals(sz, 0);
     mpc_manifest<mpc_int> mani(security_model::malicious);
 
     malicious_com.share(0, vals.data(), vals.size(), &mani);
 
     size_t expected_comm =
-        static_cast<size_t>(malicious_com.n - 1) * group_count * sizeof(mpc_int) +
-        static_cast<size_t>(malicious_com.n - 1) * sizeof(mpc_int);
+        static_cast<size_t>(malicious_com.n - 1) * (sz * sizeof(mpc_int) + malicious_com.thres + 1);
     if (malicious_com.me == 0) {
         expected_comm += static_cast<size_t>(malicious_com.n - 1) *
-            group_count * pack_width * sizeof(mpc_int);
+            sz * pack_width * sizeof(mpc_int);
     }
-    EXPECT_EQ(mani.cnt_round, 3u);
+    EXPECT_EQ(mani.cnt_round, 2 + malicious_com.thres + 1);
     EXPECT_EQ(mani.cnt_comm, expected_comm);
+    malicious_com.share(0, vals.data(), vals.size());
+    EXPECT_EQ(mani.cnt_round, malicious_com.runtime_mani->cnt_round);
+    EXPECT_EQ(mani.cnt_comm, malicious_com.runtime_mani->cnt_comm);
 }
 
 TEST_F(MpcCommunicatorTest, MaliciousReconForSingle) {
@@ -247,9 +250,65 @@ TEST_F(MpcCommunicatorTest, MaliciousPrepareFetchRand) {
     malicious_com.recon(r.data(), r.size());
 }
 
+TEST_F(MpcCommunicatorTest, PrivateRandomnessIsIndependentOfTheBenchmarkSeed) {
+    auto sample = [&] {
+        mpc_comm<mpc_int> mc(*g_env, *g_world, security_model::malicious);
+        mc.eng.seed(7);
+        mc.prepare_rand(4);
+        std::vector<mpc_int> values(4);
+        mc.fetch_rand(values.size(), values.data());
+        mc.recon(values.data(), values.size());
+        values.push_back(mc.public_challenge());
+        return values;
+    };
+    auto first = sample();
+    auto second = sample();
+    EXPECT_FALSE(std::equal(first.begin(), first.begin() + 4, second.begin()));
+    EXPECT_NE(first.back(), second.back());
+}
+
+TEST_F(MpcCommunicatorTest, DegreeReductionMasksAreIndependentlyShared) {
+    mpc_comm<mpc_int> mc(*g_env, *g_world, security_model::malicious);
+    mc.prepare_rand_double(1);
+    auto pair = mc.fetch_rand_double();
+    EXPECT_NE(pair[0], pair[1]);
+    mc.recon(pair[0]);
+    mc.recon2(pair[1]);
+    EXPECT_EQ(pair[0], pair[1]);
+}
+
+TEST_F(MpcCommunicatorTest, SignedBroadcastAgreesOnTranscriptsAndRejections) {
+    authenticated_broadcast channel(*g_world, com->thres, std::chrono::milliseconds(400));
+    size_t bytes = 0;
+    const std::vector<unsigned char> common{7, 0, 91};
+    EXPECT_TRUE(channel.certify(common, true, bytes));
+    auto different = common;
+    if (com->me == com->n - 1) different.back() = 3;
+    EXPECT_FALSE(channel.certify(different, true, bytes));
+    EXPECT_FALSE(channel.certify(common, com->me != 1, bytes));
+    EXPECT_FALSE(channel.agree(com->me != com->n - 1, bytes));
+    EXPECT_TRUE(channel.agree(true, bytes));
+
+    // One receiver expects a payload that was omitted. Its timeout must enter
+    // the same signed abort rounds as peers which received their entire view.
+    std::vector<size_t> lengths(com->n, 0);
+    if (com->me == com->n - 1) lengths[0] = 2;
+    EXPECT_THROW(channel.publish({}, lengths, bytes), std::runtime_error);
+    EXPECT_TRUE(channel.certify(common, true, bytes));
+}
+
+TEST_F(MpcCommunicatorTest, BroadcastRequiresThePrivateKeyMatchingEachRank) {
+    ASSERT_NE(std::getenv("KSS_SIGNING_KEY"), nullptr);
+    ASSERT_NE(std::getenv("KSS_BROADCAST_ROSTER"), nullptr);
+    const std::string original = std::getenv("KSS_SIGNING_KEY");
+    if (com->me == 0) setenv("KSS_SIGNING_KEY", std::getenv("KSS_BROADCAST_ROSTER"), 1);
+    EXPECT_THROW((authenticated_broadcast(*g_world, com->thres)), std::runtime_error);
+    if (com->me == 0) setenv("KSS_SIGNING_KEY", original.c_str(), 1);
+}
+
 TEST_F(MpcCommunicatorTest, MaliciousPrepareRandRoundsUseParallelDealers) {
     mpc_comm<mpc_int> malicious_com(*g_env, *g_world, security_model::malicious);
-    const size_t expected_rounds = 3;
+    const size_t expected_rounds = 2 + malicious_com.thres + 1;
 
     malicious_com.prepare_rand(4);
     EXPECT_EQ(malicious_com.runtime_mani->cnt_round, expected_rounds);

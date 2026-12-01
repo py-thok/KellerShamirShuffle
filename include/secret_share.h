@@ -35,7 +35,7 @@ public:
 	shamir_secret_share(int _n, int _thres);
 
 
-	polynomial<mpc_int> share(mpc_int val, std::mt19937& eng) const;
+	template <typename Engine> polynomial<mpc_int> share(mpc_int val, Engine& eng) const;
 
 	mpc_int reconstruct(int who, const secret_shares<mpc_int>& sh) const;
 
@@ -97,7 +97,8 @@ void shamir_secret_share<mpc_int>::init_lag_basis()
 }
 
 template <typename mpc_int>
-polynomial<mpc_int> shamir_secret_share<mpc_int>::share(mpc_int val, std::mt19937& eng) const {
+template <typename Engine>
+polynomial<mpc_int> shamir_secret_share<mpc_int>::share(mpc_int val, Engine& eng) const {
 	polynomial<mpc_int> f(thres);
 	f[0] = val;
 	for (int i(1); i <= thres; ++i) {

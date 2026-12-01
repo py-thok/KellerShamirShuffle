@@ -7,6 +7,7 @@
 #include <string>
 
 #include <boost/mpi.hpp>
+#include "authenticated_broadcast.h"
 
 #include "vectors.h"
 #include "Benes_network.h"
@@ -35,6 +36,7 @@ public:
 	mpi::communicator& world;
 	shamir_secret_share<mpc_int> sss, sss2;
 	std::mt19937 eng;
+	private_random_engine private_rng;
 
 
 	// This method updates ONLY cnt_comm.
@@ -50,6 +52,9 @@ public:
 	void isend(std::vector<mpi::request>& req, int who, int tag, mpc_int* val, size_t n, mpc_manifest<mpc_int>* mani = nullptr);
 	void broadcast(mpc_int& val, int root, mpc_manifest<mpc_int>* mani = nullptr);
 	void broadcast(mpc_int* val, size_t sz, int root, mpc_manifest<mpc_int>* mani = nullptr);
+	std::vector<mpc_int> broadcast_fields(const mpc_int* local, const std::vector<int>& counts,
+		mpc_manifest<mpc_int>* mani = nullptr);
+	mpc_int public_challenge(mpc_manifest<mpc_int>* mani = nullptr);
 
 
 	/*
@@ -76,6 +81,9 @@ public:
 
 	void recon_for(int who, mpc_int& val, mpc_manifest<mpc_int>* mani = nullptr);
 	void recon_for(int who, mpc_int val[], size_t sz, mpc_manifest<mpc_int>* mani = nullptr);
+	// Open one block per recipient, starting at first_receiver, in rank order.
+	std::vector<mpc_int> recon_for_each_malicious(int first_receiver,
+		std::span<const mpc_int> shares, size_t block_size);
 
 	void reduce(mpc_int val[], size_t sz, mpc_manifest<mpc_int>* mani = nullptr);
 
@@ -137,6 +145,12 @@ public:
 
 protected:
 	security_model security_;
+	std::unique_ptr<authenticated_broadcast> authenticated;
+	mpc_int degree_two_t_zero(const mpc_int* independent_polynomials) const;
+	void agree_or_throw(bool ok, const char* message, mpc_manifest<mpc_int>* mani = nullptr);
+	void joint_random_shares(mpc_int* out, size_t count, mpc_manifest<mpc_int>* mani);
+	void open_public_checked(mpc_int* val, size_t sz, int degree,
+		const shamir_secret_share<mpc_int>& sharing, mpc_manifest<mpc_int>* mani);
 	[[noreturn]] void throw_malicious_unimplemented(const char* primitive) const;
 
 	void share_semi_honest(int who, mpc_int& val, mpc_manifest<mpc_int>* mani = nullptr);

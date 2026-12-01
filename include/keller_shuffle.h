@@ -105,8 +105,8 @@ namespace keller_shuffle_detail {
 		return get_keller_pool_map<mpc_int>()[com];
 	}
 
-	template <typename mpc_int>
-	std::vector<int> make_random_perm(int sz, std::mt19937& eng) {
+	template <typename mpc_int, typename Engine>
+	std::vector<int> make_random_perm(int sz, Engine& eng) {
 		std::vector<int> perm(sz);
 		for (int i = 0; i < sz; ++i) perm[i] = i;
 		std::shuffle(perm.begin(), perm.end(), eng);
@@ -188,16 +188,7 @@ namespace keller_shuffle_detail {
 		}
 		com.mul(bits.data(), one_minus.data(), prod.data(), total_bits);
 
-		mpc_int alpha = 0;
-		for (int party = 0; party != com.n; ++party) {
-			mpc_int contribution = 0;
-			if (party == com.me) {
-				contribution = rand_uniform(mpc_int(), com.eng);
-			}
-			com.broadcast(contribution, party);
-			alpha += contribution;
-		}
-		if (alpha.is_zero()) alpha = 17;
+		const mpc_int alpha = com.public_challenge();
 		mpc_int challenge = 1;
 		mpc_int check = 0;
 		for (size_t i = 0; i != total_bits; ++i) {
@@ -245,8 +236,12 @@ inline keller_shuffle_handle<mpc_int> instantiate_keller_shuffle_handle(
 	std::vector<std::vector<BenesNetwork::permutation>> perm_tasks(normalized_participants.size());
 	for (size_t idx = 0; idx != normalized_participants.size(); ++idx) {
 		const int party = normalized_participants[idx];
-		std::vector<int> perm = keller_shuffle_detail::make_random_perm<mpc_int>(sz, com.eng);
+		std::vector<int> perm;
+		if (!com.is_malicious())
+			perm = keller_shuffle_detail::make_random_perm<mpc_int>(sz, com.eng);
 		if (com.me == party) {
+			if (com.is_malicious())
+				perm = keller_shuffle_detail::make_random_perm<mpc_int>(sz, com.private_rng);
 			h.local_perm = perm;
 			std::vector<int> dest(sz);
 			for (int j = 0; j != sz; ++j) dest[perm[j]] = j;
@@ -287,7 +282,8 @@ inline keller_shuffle_handle<mpc_int> instantiate_keller_shuffle_handle(
 						throw std::runtime_error("instantiate_keller_shuffle_handle: invalid 2-input switch destination");
 					}
 					mpc_int bit = (dest_left == right) ? mpc_int(1) : mpc_int(0);
-					polynomial<mpc_int> P = com.sss.share(bit, com.eng);
+					polynomial<mpc_int> P = com.is_malicious()
+						? com.sss.share(bit, com.private_rng) : com.sss.share(bit, com.eng);
 					bits[sw] = P(dealer + 1);
 					for (int to = 0; to != n; ++to) {
 						if (to == dealer) continue;

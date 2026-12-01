@@ -14,10 +14,11 @@ The default benchmark path is semi-honest. The repository also contains an exper
 
 ## Prerequisites
 
-- **CMake** (3.0+)
+- **CMake** (3.12+)
 - **C++20** compiler (e.g., GCC 10+, Clang 10+)
 - **MPI** (OpenMPI recommended)
 - **Boost** (mpi, serialization)
+- **OpenSSL** 1.1.1 or later with Ed25519 support (libcrypto and the `openssl` CLI)
 - **GTest** (optional, for unit tests)
 
 ---
@@ -161,11 +162,56 @@ mpiexec -n 5 ./benchmark_shuffle --protocol keller_shuffle --sz 4096 --len 1
 
 mpiexec -n 5 ./benchmark_shuffle --protocol keller_based_our_shuffle --sz 4096 --len 1
 
-mpiexec -n 5 ./benchmark_shuffle --protocol keller_based_our_shuffle --security malicious --sz 4096 --len 1
+python3 ../scripts/run_signed_mpi.py -n 5 ./benchmark_shuffle --protocol keller_based_our_shuffle --security malicious --sz 4096 --len 1
 ```
 
 Protocols commonly used for benchmarking: `keller_shuffle`, `keller_based_our_shuffle`.
-The malicious `keller_based_our_shuffle` entry runs the separate malicious shuffle path with pair-chain verification.
+Both modes of `keller_based_our_shuffle` use the first `k = floor(n/2) + 1`
+ranks as permutation contributors. All `n` ranks hold Shamir shares. In the
+malicious mode, rank `k-1` broadcasts its masked pair to all ranks. Each of
+the `k-1` chain receivers privately opens its challenge and broadcasts two
+field elements computed from its saved incoming pair (Algorithm 3). For
+multi-column rows, the verification polynomials use row-major order. The
+parties open one blinded aggregate residual before adding the verified public
+output to their mask shares. The offline round counter models independent
+permutations and digest computations as parallel rounds. The Shamir backend
+executes these calls in party order.
+
+### Malicious randomness and broadcast
+
+Each process uses OpenSSL's private DRBG for permutation sampling, masks and
+Shamir coefficients. Field sampling uses rejection to avoid modular bias. Each
+dealer shares each secret at the origin of an independent symmetric bivariate
+polynomial. Public challenges are jointly shared before being opened. The two
+degree-reduction masks have the same constant and independent coefficients.
+[OpenSSL private randomness](https://docs.openssl.org/3.0/man3/RAND_bytes/)
+
+Public openings, the final masked vector and the verifier digests use the same
+broadcast channel. The ranks sign a SHA-256 digest of the ordered, length-framed
+transcript with Ed25519. A signature is bound to the job, communicator instance
+and invocation. Before using a value, all ranks run `t+1` signed abort rounds,
+where `t = floor((n-1)/2)` is the backend's corruption bound. A valid abort
+certificate received in round `r` contains `r` distinct endorsements.
+Certification traffic is independent of the length of the masked vector.
+The backend requires reliable, source-bound, private MPI links and synchronous
+delivery between honest ranks. The default timing bound is 120 seconds. Missing
+payloads or signatures enter abort agreement. Missing alarm messages count as
+empty certificates. An unrecoverable MPI error requests job termination.
+[Dolev and Strong, authenticated Byzantine agreement](https://doi.org/10.1137/0212045)
+
+The local launcher above creates temporary Ed25519 credentials and a fresh
+session ID. It is intended for a single trusted host. For independently
+administered ranks, provision the same read-only PEM public-key roster in rank
+order via `KSS_BROADCAST_ROSTER` and deliver each rank only its own PEM private
+key via `KSS_SIGNING_KEY` (the path may contain `{rank}`). With both variables
+set, the launcher uses the supplied keys. For direct `mpiexec` launches also
+set `KSS_SESSION_ID` to the same fresh 32-byte lowercase hex value on every
+rank, e.g. `openssl rand -hex 32` once on the launcher. Each malicious
+communicator is constructed collectively in the same order on all ranks.
+
+The security model here is the repository's honest-majority Shamir backend.
+Permutation privacy requires at least one honest contributor in the fixed
+subset. The paper's general theorem assumes ideal malicious MPC.
 
 ---
 

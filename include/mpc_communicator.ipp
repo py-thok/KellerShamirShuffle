@@ -1,4 +1,5 @@
 #pragma once
+#include <limits>
 #include "timer.h"
 #include "mpc_communicator.h"
 #include "iterator_double.h"
@@ -19,23 +20,6 @@ namespace mpc_comm_detail {
 		return who;
 	}
 
-	template <typename mpc_int>
-	mpc_int joint_public_challenge(mpc_comm<mpc_int>& com,
-		mpc_manifest<mpc_int>* mani = nullptr) {
-		mpc_int alpha = 0;
-		for (int party = 0; party != com.n; ++party) {
-			mpc_int contribution = 0;
-			if (!mani && party == com.me) {
-				contribution = rand_uniform(mpc_int(), com.eng);
-			}
-			com.broadcast(contribution, party, mani);
-			alpha += contribution;
-		}
-		if (!mani && alpha.is_zero()) {
-			alpha = 17;
-		}
-		return alpha;
-	}
 }
 
 template<typename mpc_int>
@@ -102,7 +86,11 @@ mpc_comm<mpc_int>::mpc_comm(mpi::environment& _env, mpi::communicator& _world,
 	runtime_mani(new mpc_manifest<mpc_int>(_security))
 {
 	RECORD;
-	eng.seed(me);
+	if (is_malicious()) {
+		if (n < 3) throw std::invalid_argument("malicious Shamir MPC requires at least three parties");
+		authenticated = std::make_unique<authenticated_broadcast>(world, thres);
+	}
+	else eng.seed(me);
 	if (me != 0) {
 		if (!DEBUG_MPC_COMM) {
 			std::cout.setstate(std::ios_base::failbit);
@@ -209,149 +197,72 @@ void mpc_comm<mpc_int>::share_malicious(int who, mpc_int val[], size_t sz, mpc_m
 {
 	RECORD;
 	if (sz == 0) return;
-	const int deg = thres;
-	const size_t pack_width = static_cast<size_t>(deg + 1);
-	const size_t group_count = (sz + pack_width - 1) / pack_width;
-	if (mani) {
-		mani->cnt_round += 3;
-		if (who == me) {
-			mani->cnt_comm += static_cast<size_t>(n - 1) * group_count * pack_width * sizeof(mpc_int);
-		}
-		mani->cnt_comm += static_cast<size_t>(n - 1) * group_count * sizeof(mpc_int);
-		mani->cnt_comm += static_cast<size_t>(n - 1) * sizeof(mpc_int);
+	const size_t width = static_cast<size_t>(thres + 1);
+	const size_t chunk = std::max(size_t(1), size_t(1 << 20) / (n * width));
+	if (sz > chunk) {
+		for (size_t pos = 0; pos < sz; pos += chunk)
+			share_malicious(who, mani ? nullptr : val + pos, std::min(chunk, sz - pos), mani);
 		return;
 	}
-	runtime_mani->cnt_round += 3;
-	const size_t coeff_count = group_count * pack_width;
-	std::vector<mpc_int> f_coeff(coeff_count);
-
-	// Packed symmetric bivariate VSS: each batch encodes up to t+1 secrets in
-	// F(0, beta_j), while parties verify symmetry via F(i,j) == F(j,i).
-	auto coeff_at_const = [pack_width](const std::vector<mpc_int>& coeff, size_t group, int degree) -> const mpc_int& {
-		return coeff[group * pack_width + static_cast<size_t>(degree)];
-	};
-	auto eval_coeff = [&](const std::vector<mpc_int>& coeff, size_t group, int x) {
-		mpc_int ret = 0;
-		for (int d = deg; d >= 0; --d) {
-			ret = ret * mpc_int(x) + coeff_at_const(coeff, group, d);
-		}
-		return ret;
-	};
-	auto interpolate_at_consecutive_points = [&](const std::vector<mpc_int>& values) {
-		std::vector<mpc_int> coeff(pack_width, mpc_int(0));
-		for (int point = 0; point <= deg; ++point) {
-			std::vector<mpc_int> basis(1, mpc_int(1));
-			mpc_int denom = 1;
-			mpc_int x_point = point + 1;
-			for (int other = 0; other <= deg; ++other) {
-				if (other == point) continue;
-				mpc_int x_other = other + 1;
-				std::vector<mpc_int> next(basis.size() + 1, mpc_int(0));
-				for (size_t d = 0; d != basis.size(); ++d) {
-					next[d] -= basis[d] * x_other;
-					next[d + 1] += basis[d];
+	// Each secret is F(0,0) of its own symmetric bivariate polynomial. Party
+	// i learns the row F(i,Y) and its output share F(i,0), for i = rank+1.
+	// Using recipient evaluation points to pack secrets into F(0,Y) reveals them.
+	if (mani) {
+		mani->cnt_round += 2;
+		mani->cnt_comm += static_cast<size_t>(n - 1) * sz * sizeof(mpc_int) * (1 + (who == me ? width : 0));
+		agree_or_throw(true, "malicious share: inconsistent dealer shares", mani);
+		return;
+	}
+	runtime_mani->cnt_round += 2;
+	std::vector<mpc_int> own(sz * width);
+	if (me == who) {
+		std::vector<mpc_int> matrix(width * width);
+		std::vector<std::vector<mpc_int>> rows(n, std::vector<mpc_int>(own.size()));
+		for (size_t item = 0; item < sz; ++item) {
+			matrix[0] = val[item];
+			for (size_t i = 0; i < width; ++i) {
+				for (size_t j = std::max(i, size_t(1)); j < width; ++j) {
+					const auto coefficient = rand_uniform(mpc_int(), private_rng);
+					matrix[i * width + j] = matrix[j * width + i] = coefficient;
 				}
-				basis.swap(next);
-				denom *= x_point - x_other;
 			}
-			mpc_int scale = values[point] / denom;
-			for (size_t d = 0; d != basis.size(); ++d) {
-				coeff[d] += basis[d] * scale;
-			}
-		}
-		return coeff;
-	};
-
-	if (who == me) {
-		const size_t matrix_stride = pack_width * pack_width;
-		std::vector<mpc_int> coeff_matrix(group_count * matrix_stride, mpc_int(0));
-		auto matrix_at = [pack_width, matrix_stride](std::vector<mpc_int>& matrix,
-			size_t group, int xdeg, int ydeg) -> mpc_int& {
-			return matrix[group * matrix_stride + static_cast<size_t>(xdeg) * pack_width +
-				static_cast<size_t>(ydeg)];
-		};
-		for (size_t group = 0; group != group_count; ++group) {
-			std::vector<mpc_int> values(pack_width);
-			const size_t begin = group * pack_width;
-			for (size_t offset = 0; offset != pack_width; ++offset) {
-				const size_t item = begin + offset;
-				values[offset] = item < sz ? val[item] : rand_uniform(mpc_int(), eng);
-			}
-			std::vector<mpc_int> p_coeff = interpolate_at_consecutive_points(values);
-			for (int d = 0; d <= deg; ++d) {
-				matrix_at(coeff_matrix, group, 0, d) = p_coeff[d];
-				matrix_at(coeff_matrix, group, d, 0) = p_coeff[d];
-			}
-			for (int xdeg = 1; xdeg <= deg; ++xdeg) {
-				for (int ydeg = xdeg; ydeg <= deg; ++ydeg) {
-					mpc_int r = rand_uniform(mpc_int(), eng);
-					matrix_at(coeff_matrix, group, xdeg, ydeg) = r;
-					matrix_at(coeff_matrix, group, ydeg, xdeg) = r;
+			for (int party = 0; party < n; ++party) {
+				for (size_t j = 0; j < width; ++j) {
+					mpc_int coefficient = 0;
+					for (size_t i = width; i > 0; --i)
+						coefficient = coefficient * mpc_int(party + 1) + matrix[(i - 1) * width + j];
+					rows[party][item * width + j] = coefficient;
 				}
 			}
 		}
-		std::vector<mpc_int> package(coeff_count);
-		for (int party = 0; party != n; ++party) {
-			int x = party + 1;
-			for (size_t group = 0; group != group_count; ++group) {
-				for (int ydeg = 0; ydeg <= deg; ++ydeg) {
-					mpc_int acc = 0;
-					for (int xdeg = deg; xdeg >= 0; --xdeg) {
-						acc = acc * mpc_int(x) + matrix_at(coeff_matrix, group, xdeg, ydeg);
-					}
-					package[group * pack_width + static_cast<size_t>(ydeg)] = acc;
-				}
-			}
-			if (party == me) {
-				std::copy_n(package.data(), coeff_count, f_coeff.data());
-			} else {
-				send(party, 0, package.data(), package.size(), mani);
-			}
-		}
-	} else {
-		std::vector<mpc_int> package(coeff_count);
-		recv(who, 0, package.data(), package.size(), mani);
-		std::copy_n(package.data(), coeff_count, f_coeff.data());
-	}
+		for (int party = 0; party < n; ++party)
+			if (party != me) send(party, 0, rows[party].data(), own.size());
+		own.swap(rows[me]);
+	} else recv(who, 0, own.data(), own.size());
 
-	std::vector<mpi::request> req;
-	std::vector<std::vector<mpc_int>> send_buf(n), recv_buf(n);
-	for (int party = 0; party != n; ++party) {
-		if (party == me) continue;
-		send_buf[party].resize(group_count);
-		for (size_t group = 0; group != group_count; ++group) {
-			send_buf[party][group] = eval_coeff(f_coeff, group, party + 1);
+	std::vector<mpi::request> requests;
+	std::vector<std::vector<mpc_int>> evaluations(n);
+	for (int peer = 0; peer < n; ++peer) {
+		if (peer == me) continue;
+		evaluations[peer].resize(sz);
+		for (size_t item = 0; item < sz; ++item) {
+			mpc_int point = 0;
+			for (size_t j = width; j > 0; --j)
+				point = point * mpc_int(peer + 1) + own[item * width + j - 1];
+			evaluations[peer][item] = point;
 		}
-		isend(req, party, 0, send_buf[party].data(), send_buf[party].size(), mani);
+		isend(requests, peer, 0, evaluations[peer].data(), sz);
 	}
-	bool local_ok = true;
-	for (int party = 0; party != n; ++party) {
-		if (party == me) continue;
-		recv_buf[party].resize(group_count);
-		recv(party, 0, recv_buf[party].data(), recv_buf[party].size(), mani);
-		for (size_t group = 0; group != group_count; ++group) {
-			if (recv_buf[party][group] != eval_coeff(f_coeff, group, party + 1)) {
-				local_ok = false;
-			}
-		}
+	bool ok = true;
+	std::vector<mpc_int> incoming(sz);
+	for (int peer = 0; peer < n; ++peer) {
+		if (peer == me) continue;
+		recv(peer, 0, incoming.data(), sz);
+		if (incoming != evaluations[peer]) ok = false;
 	}
-	mpi::wait_all(req.begin(), req.end());
-	for (int party = 0; party != n; ++party) {
-		mpc_int ok = (party == me && local_ok) ? mpc_int(1) : mpc_int(0);
-		broadcast(ok, party, mani);
-		if (ok.is_zero()) {
-			local_ok = false;
-		}
-	}
-	if (!local_ok) {
-		throw std::runtime_error("malicious share: inconsistent dealer shares");
-	}
-	for (size_t group = 0; group != group_count; ++group) {
-		const size_t begin = group * pack_width;
-		for (size_t offset = 0; offset != pack_width && begin + offset < sz; ++offset) {
-			val[begin + offset] = eval_coeff(f_coeff, group, static_cast<int>(offset + 1));
-		}
-	}
+	mpi::wait_all(requests.begin(), requests.end());
+	agree_or_throw(ok, "malicious share: inconsistent dealer shares");
+	for (size_t i = 0; i < sz; ++i) val[i] = own[i * width];
 }
 
 template<typename mpc_int>
@@ -622,32 +533,25 @@ void mpc_comm<mpc_int>::recon_malicious(mpc_int val[], size_t sz, mpc_manifest<m
 }
 
 template<typename mpc_int>
+void mpc_comm<mpc_int>::open_public_checked(mpc_int* val, size_t sz, int degree,
+	const shamir_secret_share<mpc_int>& sharing, mpc_manifest<mpc_int>* mani)
+{
+	if (!sz) return;
+	if (sz > std::numeric_limits<int>::max()) throw std::length_error("public opening too large");
+	auto opened = broadcast_fields(val, std::vector<int>(n, static_cast<int>(sz)), mani);
+	if (mani) return;
+	std::vector<mpc_int*> points(n);
+	for (int rank = 0; rank < n; ++rank) points[rank] = opened.data() + rank * sz;
+	if (!reconstruct_checked(mpc_comm_detail::cyclic_share_ids(0, n, n), points, val, sz, degree, sharing))
+		throw std::runtime_error("malicious public opening: inconsistent shares");
+}
+
+template<typename mpc_int>
 void mpc_comm<mpc_int>::recon_malicious(int who, mpc_int val[], size_t sz, mpc_manifest<mpc_int>* mani)
 {
 	RECORD;
 	(void)who;
-	expand_buffer(sz, mani);
-	if (mani) {
-		mani->cnt_round += 1;
-		return;
-	}
-	runtime_mani->cnt_round += 1;
-
-	std::copy_n(val, sz, buf[me].data());
-	for (int fr(0); fr != n; ++fr) {
-		broadcast(buf[fr].data(), sz, fr, mani);
-	}
-	std::vector<int> share_ids;
-	std::vector<mpc_int*> shares;
-	share_ids.reserve(n);
-	shares.reserve(n);
-	for (int fr(0); fr != n; ++fr) {
-		share_ids.push_back(fr + 1);
-		shares.push_back(buf[fr].data());
-	}
-	if (!reconstruct_checked(share_ids, shares, val, sz)) {
-		throw std::runtime_error("malicious recon: inconsistent shares");
-	}
+	open_public_checked(val, sz, thres, sss, mani);
 }
 
 template<typename mpc_int>
@@ -796,28 +700,7 @@ void mpc_comm<mpc_int>::recon2_malicious(int who, mpc_int val[], size_t sz, mpc_
 {
 	RECORD;
 	(void)who;
-	expand_buffer(sz, mani);
-	if (mani) {
-		mani->cnt_round += 1;
-		return;
-	}
-	runtime_mani->cnt_round += 1;
-
-	std::copy_n(val, sz, buf[me].data());
-	for (int fr(0); fr != n; ++fr) {
-		broadcast(buf[fr].data(), sz, fr, mani);
-	}
-	std::vector<int> share_ids;
-	std::vector<mpc_int*> shares;
-	share_ids.reserve(n);
-	shares.reserve(n);
-	for (int fr(0); fr != n; ++fr) {
-		share_ids.push_back(fr + 1);
-		shares.push_back(buf[fr].data());
-	}
-	if (!reconstruct_checked(share_ids, shares, val, sz, mul_thres, sss2)) {
-		throw std::runtime_error("malicious recon2: inconsistent shares");
-	}
+	open_public_checked(val, sz, mul_thres, sss2, mani);
 }
 
 template<typename mpc_int>
@@ -921,42 +804,57 @@ template<typename mpc_int>
 void mpc_comm<mpc_int>::recon_for_malicious(int who, mpc_int val[], size_t sz, mpc_manifest<mpc_int>* mani)
 {
 	RECORD;
-	expand_buffer(sz, mani);
+	if (!sz) return;
 	if (mani) {
-		mani->cnt_round += 2;
+		++mani->cnt_round;
+		if (me != who) mani->cnt_comm += sz * sizeof(mpc_int);
+		agree_or_throw(true, "malicious private opening: inconsistent shares", mani);
 		return;
 	}
-	runtime_mani->cnt_round += 2;
+	auto opened = recon_for_each_malicious(who, std::span<const mpc_int>(val, sz), sz);
+	if (me == who) std::copy(opened.begin(), opened.end(), val);
+}
 
-	if (who != me) {
-		send(who, 0, val, sz, mani);
-	} else {
-		std::copy_n(val, sz, buf[me].data());
-		for (int fr(0); fr != n; ++fr) {
-			if (fr == me) continue;
-			recv(fr, 0, buf[fr].data(), sz, mani);
-		}
-		std::vector<int> share_ids;
-		std::vector<mpc_int*> shares;
-		share_ids.reserve(n);
-		shares.reserve(n);
-		for (int fr(0); fr != n; ++fr) {
-			share_ids.push_back(fr + 1);
-			shares.push_back(buf[fr].data());
-		}
-		mpc_int ok = reconstruct_checked(share_ids, shares, val, sz) ? mpc_int(1) : mpc_int(0);
-		broadcast(ok, who, mani);
-		if (ok.is_zero()) {
-			throw std::runtime_error("malicious recon_for: inconsistent shares");
-		}
-		return;
+template<typename mpc_int>
+std::vector<mpc_int> mpc_comm<mpc_int>::recon_for_each_malicious(int first_receiver,
+	std::span<const mpc_int> shares, size_t block_size)
+{
+	if (!is_malicious() || first_receiver < 0 || first_receiver >= n || block_size == 0
+		|| block_size > std::numeric_limits<int>::max()
+		|| shares.empty() || shares.size() / block_size > static_cast<size_t>(n - first_receiver)
+		|| shares.size() % block_size != 0) {
+		throw std::invalid_argument("recon_for_each_malicious: invalid recipient blocks");
+	}
+	const int end = first_receiver + static_cast<int>(shares.size() / block_size);
+	std::vector<mpi::request> requests;
+	for (int receiver = first_receiver; receiver < end; ++receiver) {
+		if (receiver == me) continue;
+		const mpc_int* block = shares.data() + (receiver - first_receiver) * block_size;
+		requests.push_back(world.isend(receiver, 0, block, block_size));
+		runtime_mani->cnt_comm += block_size * sizeof(mpc_int);
 	}
 
-	mpc_int ok;
-	broadcast(ok, who, mani);
-	if (ok.is_zero()) {
-		throw std::runtime_error("malicious recon_for: inconsistent shares");
+	int ok = 1;
+	std::vector<mpc_int> opened;
+	if (me >= first_receiver && me < end) {
+		expand_buffer(block_size);
+		std::vector<mpc_int*> points(n);
+		for (int sender = 0; sender < n; ++sender) {
+			points[sender] = buf[sender].data();
+			if (sender == me) {
+				std::copy_n(shares.data() + (me - first_receiver) * block_size, block_size, points[me]);
+			} else {
+				recv(sender, 0, points[sender], block_size);
+			}
+		}
+		opened.resize(block_size);
+		const auto ids = mpc_comm_detail::cyclic_share_ids(0, n, n);
+		ok = reconstruct_checked(ids, points, opened.data(), block_size);
 	}
+	mpi::wait_all(requests.begin(), requests.end());
+	++runtime_mani->cnt_round;
+	agree_or_throw(ok, "malicious private opening: inconsistent shares");
+	return opened;
 }
 
 template<typename mpc_int>
@@ -1016,10 +914,14 @@ void mpc_comm<mpc_int>::verify_rand_double_malicious(const mpc_int pairs[], size
 	RECORD;
 	if (sz == 0) return;
 
-	mpc_int alpha = mpc_comm_detail::joint_public_challenge(*this, mani);
-
+	std::vector<mpc_int> sample(thres + 1);
+	joint_random_shares(sample.data(), sample.size(), mani);
+	mpc_int alpha = sample[0];
+	recon(alpha, mani);
 	mpc_int challenge = 1;
-	mpc_int check = 0;
+	// The checked zero polynomial is independent of the masks used later,
+	// even for a multiplication batch consisting of just one pair.
+	mpc_int check = degree_two_t_zero(sample.data() + 1);
 	for (size_t i(0); i != sz; ++i) {
 		check += challenge * (pairs[i << 1 | 1] - pairs[i << 1]);
 		challenge *= alpha;
@@ -1229,44 +1131,42 @@ void mpc_comm<mpc_int>::expand_buffer(size_t sz, mpc_manifest<mpc_int>* mani) {
 }
 
 template<typename mpc_int>
+void mpc_comm<mpc_int>::joint_random_shares(mpc_int* out, size_t count, mpc_manifest<mpc_int>* mani) {
+	if (!mani) std::fill_n(out, count, mpc_int(0));
+	auto& metrics = mani ? *mani : *runtime_mani;
+	auto saved = metrics;
+	mpc_manifest<mpc_int> parallel(security_);
+	for (int dealer = 0; dealer < n; ++dealer) {
+		metrics = mpc_manifest<mpc_int>(security_);
+		std::vector<mpc_int> contribution(mani ? 0 : count);
+		if (!mani && dealer == me)
+			for (auto& v : contribution) v = rand_uniform(mpc_int(), private_rng);
+		share_malicious(dealer, contribution.data(), count, mani);
+		if (!mani) for (size_t j = 0; j < count; ++j) out[j] += contribution[j];
+		parallel.parallel(metrics);
+	}
+	metrics = saved;
+	metrics.sum_up(parallel);
+}
+
+template<typename mpc_int>
+mpc_int mpc_comm<mpc_int>::public_challenge(mpc_manifest<mpc_int>* mani) {
+	if (!is_malicious()) throw std::logic_error("public_challenge requires malicious MPC");
+	mpc_int value = 0;
+	joint_random_shares(&value, 1, mani);
+	recon(value, mani);
+	return value;
+}
+
+template<typename mpc_int>
 void mpc_comm<mpc_int>::prepare_rand(size_t sz, mpc_manifest<mpc_int>* mani) {
 	RECORD;
 	if (sz == 0) return;
 	if (is_malicious()) {
-		if (mani) {
-			mani->cnt_rand += sz;
-			std::vector<mpc_int> dummy(sz);
-			mpc_manifest<mpc_int> parallel_mani(security_);
-			for (int dealer = 0; dealer != n; ++dealer) {
-				mpc_manifest<mpc_int> dealer_mani(security_);
-				share_malicious(dealer, dummy.data(), sz, &dealer_mani);
-				parallel_mani.parallel(dealer_mani);
-			}
-			mani->sum_up(parallel_mani);
-			return;
-		}
-		runtime_mani->cnt_rand += sz;
-		rand.resize(rand.size() + sz);
-		mpc_int* pout = &rand[rand.size() - sz];
-		std::fill(pout, pout + sz, mpc_int(0));
-		mpc_manifest<mpc_int> saved_mani = *runtime_mani;
-		mpc_manifest<mpc_int> parallel_mani(security_);
-		for (int dealer = 0; dealer != n; ++dealer) {
-			clear_run_mani();
-			std::vector<mpc_int> contribution(sz, mpc_int(0));
-			if (me == dealer) {
-				for (size_t i = 0; i != sz; ++i) {
-					contribution[i] = rand_uniform(mpc_int(), eng);
-				}
-			}
-			share_malicious(dealer, contribution.data(), sz);
-			for (size_t i = 0; i != sz; ++i) {
-				pout[i] += contribution[i];
-			}
-			parallel_mani.parallel(*runtime_mani);
-		}
-		*runtime_mani = saved_mani;
-		runtime_mani->sum_up(parallel_mani);
+		(mani ? mani : runtime_mani)->cnt_rand += sz;
+		std::vector<mpc_int> fresh(mani ? 0 : sz);
+		joint_random_shares(fresh.data(), sz, mani);
+		if (!mani) rand.insert(rand.end(), fresh.begin(), fresh.end());
 		return;
 	}
 	size_t seglen(sz / n);
@@ -1358,47 +1258,32 @@ void mpc_comm<mpc_int>::prepare_rand(int who, size_t sz, mpc_manifest<mpc_int>* 
 }
 
 template<typename mpc_int>
+mpc_int mpc_comm<mpc_int>::degree_two_t_zero(const mpc_int* independent_polynomials) const {
+	// Z(X) = sum_{j=1}^t X^j R_j(X). Even given t recipients' rows, each
+	// independent R_j retains a random multiple of their common vanishing
+	// polynomial. The t monomials therefore mask every remaining coefficient.
+	mpc_int result = 0;
+	const mpc_int x = me + 1;
+	for (int j = thres; j > 0; --j) result = (result + independent_polynomials[j - 1]) * x;
+	return result;
+}
+
+template<typename mpc_int>
 void mpc_comm<mpc_int>::prepare_rand_double(size_t sz, mpc_manifest<mpc_int>* mani) {
 	RECORD;
 	if (sz == 0) return;
 	if (is_malicious()) {
-		if (mani) {
-			mani->cnt_rand_double += sz;
-			std::vector<mpc_int> dummy(sz);
-			mpc_manifest<mpc_int> parallel_mani(security_);
-			for (int dealer = 0; dealer != n; ++dealer) {
-				mpc_manifest<mpc_int> dealer_mani(security_);
-				share_malicious(dealer, dummy.data(), sz, &dealer_mani);
-				parallel_mani.parallel(dealer_mani);
-			}
-			mani->sum_up(parallel_mani);
-			return;
-		}
-		runtime_mani->cnt_rand_double += sz;
-		rand_double.resize(rand_double.size() + 2 * sz);
-		mpc_int* pout = &rand_double[rand_double.size() - 2 * sz];
-		std::vector<mpc_int> r(sz, mpc_int(0));
-		mpc_manifest<mpc_int> saved_mani = *runtime_mani;
-		mpc_manifest<mpc_int> parallel_mani(security_);
-		for (int dealer = 0; dealer != n; ++dealer) {
-			clear_run_mani();
-			std::vector<mpc_int> contribution(sz, mpc_int(0));
-			if (me == dealer) {
-				for (size_t i = 0; i != sz; ++i) {
-					contribution[i] = rand_uniform(mpc_int(), eng);
-				}
-			}
-			share_malicious(dealer, contribution.data(), sz);
-			for (size_t i = 0; i != sz; ++i) {
-				r[i] += contribution[i];
-			}
-			parallel_mani.parallel(*runtime_mani);
-		}
-		*runtime_mani = saved_mani;
-		runtime_mani->sum_up(parallel_mani);
-		for (size_t i = 0; i != sz; ++i) {
-			pout[i << 1] = r[i];
-			pout[i << 1 | 1] = r[i];
+		(mani ? mani : runtime_mani)->cnt_rand_double += sz;
+		const size_t width = static_cast<size_t>(thres + 1);
+		std::vector<mpc_int> masks(mani ? 0 : width * sz);
+		joint_random_shares(masks.data(), width * sz, mani);
+		if (mani) return;
+		const size_t start = rand_double.size();
+		rand_double.resize(start + 2 * sz);
+		for (size_t i = 0; i < sz; ++i) {
+			const auto* item = masks.data() + i * width;
+			rand_double[start + 2 * i] = item[0];
+			rand_double[start + 2 * i + 1] = item[0] + degree_two_t_zero(item + 1);
 		}
 		return;
 	}
@@ -1514,6 +1399,27 @@ template<typename mpc_int>
 void mpc_comm<mpc_int>::prepare_rand_bit(size_t sz, mpc_manifest<mpc_int>* mani) {
 	RECORD;
 	if (sz == 0) return;
+	if (is_malicious()) {
+		(mani ? mani : runtime_mani)->cnt_rand_bit += sz;
+		std::vector<mpc_int> r(mani ? 0 : sz), squares(mani ? 0 : sz), masks(mani ? 0 : thres * sz);
+		fetch_rand(sz, r.data(), mani);
+		joint_random_shares(masks.data(), thres * sz, mani);
+		if (!mani) for (size_t i = 0; i < sz; ++i) {
+			squares[i] = r[i] * r[i] + degree_two_t_zero(masks.data() + i * thres);
+		}
+		recon2(squares.data(), sz, mani);
+		if (mani) return;
+		const mpc_int inv_two = mpc_int(2).inverse();
+		size_t missing = 0;
+		for (size_t i = 0; i < sz; ++i) {
+			if (squares[i].is_zero()) { ++missing; continue; }
+			auto root = squares[i].sqrt();
+			if (root * root != squares[i]) throw std::runtime_error("invalid random square");
+			rand_bit.push_back((r[i] / root + mpc_int(1)) * inv_two);
+		}
+		if (missing) prepare_rand_bit(missing);
+		return;
+	}
 	int seglen(sz / n);
 	std::vector<mpi::request> req;
 	expand_buffer(sz, mani);
@@ -2102,8 +2008,57 @@ inline void mpc_comm<mpc_int>::isend(std::vector<mpi::request>& req, int who, in
 }
 
 template<typename mpc_int>
+void mpc_comm<mpc_int>::agree_or_throw(bool ok, const char* message, mpc_manifest<mpc_int>* mani) {
+	auto& counters = *(mani ? mani : runtime_mani);
+	counters.cnt_round += thres + 1;
+	if (mani) counters.cnt_comm += static_cast<size_t>(n - 1) * (thres + 1);
+	else if (!authenticated->agree(ok, counters.cnt_comm)) throw std::runtime_error(message);
+}
+
+template<typename mpc_int>
+std::vector<mpc_int> mpc_comm<mpc_int>::broadcast_fields(const mpc_int* local,
+	const std::vector<int>& counts, mpc_manifest<mpc_int>* mani) {
+	if (!authenticated || counts.size() != static_cast<size_t>(n))
+		throw std::invalid_argument("broadcast_fields requires a malicious communicator and one count per rank");
+	const size_t width = (mpc_int::bit_length() + 7) / 8;
+	std::vector<size_t> sizes(n);
+	for (int i = 0; i < n; ++i) {
+		if (counts[i] < 0) throw std::invalid_argument("negative broadcast count");
+		sizes[i] = static_cast<size_t>(counts[i]) * width;
+	}
+	auto& counters = *(mani ? mani : runtime_mani);
+	const size_t largest = *std::max_element(sizes.begin(), sizes.end());
+	const size_t frames = 1 + (largest ? largest - 1 : 0) / std::numeric_limits<int>::max();
+	counters.cnt_round += frames + 1 + thres + 1; // payload, signed transcript, abort agreement
+	if (mani) {
+		counters.cnt_comm += (sizes[me] + authenticated_broadcast::signature_size + thres + 1) * (n - 1);
+		return {};
+	}
+	std::vector<unsigned char> payload(sizes[me]);
+	bool ok = true;
+	for (int i = 0; i < counts[me]; ++i) {
+		auto x = local[i].val;
+		if (x >= mpc_int::modulo()) ok = false;
+		for (size_t j = width; j > 0; --j) {
+			payload[static_cast<size_t>(i) * width + j - 1] = static_cast<unsigned char>(x & 255);
+			x >>= 8;
+		}
+	}
+	const auto data = authenticated->publish(payload, sizes, counters.cnt_comm, ok);
+	std::vector<mpc_int> result(data.size() / width);
+	for (size_t i = 0; i < result.size(); ++i) {
+		typename mpc_int::basic_int x = 0;
+		for (size_t j = 0; j < width; ++j) x = (x << 8) + data[i * width + j];
+		if (x >= mpc_int::modulo()) throw std::runtime_error("noncanonical field element in certified broadcast");
+		result[i] = mpc_int(x);
+	}
+	return result;
+}
+
+template<typename mpc_int>
 inline void mpc_comm<mpc_int>::broadcast(mpc_int& val, int root, mpc_manifest<mpc_int>* mani) {
 	RECORD;
+	if (is_malicious()) { broadcast(&val, 1, root, mani); return; }
 	if (mani) {
 		if (root == me) mani->cnt_comm += sizeof(mpc_int) * (n - 1);
 	} else {
@@ -2115,6 +2070,15 @@ inline void mpc_comm<mpc_int>::broadcast(mpc_int& val, int root, mpc_manifest<mp
 template<typename mpc_int>
 inline void mpc_comm<mpc_int>::broadcast(mpc_int* val, size_t sz, int root, mpc_manifest<mpc_int>* mani) {
 	RECORD;
+	if (is_malicious()) {
+		if (sz > std::numeric_limits<int>::max()) throw std::length_error("broadcast too large");
+		std::vector<int> counts(n, 0);
+		counts.at(root) = static_cast<int>(sz);
+		const auto result = broadcast_fields(val, counts, mani);
+		--(mani ? mani : runtime_mani)->cnt_round; // callers count the payload round
+		if (!mani && sz) std::copy(result.begin(), result.end(), val);
+		return;
+	}
 	if (mani) {
 		if (root == me) mani->cnt_comm += sz * (n - 1) * sizeof(mpc_int);
 	} else {

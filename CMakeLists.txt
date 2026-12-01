@@ -1,14 +1,20 @@
-cmake_minimum_required(VERSION 3.0.0)
+cmake_minimum_required(VERSION 3.12)
 project(ShamirShuffle LANGUAGES CXX)
 include(CTest)
 enable_testing()
 
 
-set(CXX_STANDARD_REQUIRED ON)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_STANDARD 20)
 
 
 include_directories(include)
+find_package(OpenSSL 1.1.1 REQUIRED COMPONENTS Crypto)
+find_package(MPI REQUIRED)
+find_package(Python3 REQUIRED COMPONENTS Interpreter)
+add_library(kss_broadcast STATIC src/communication/authenticated_broadcast.cpp)
+target_link_libraries(kss_broadcast PUBLIC OpenSSL::Crypto MPI::MPI_CXX)
+link_libraries(kss_broadcast)
 add_executable(ShamirShuffle "src/main.cpp")
 file(GLOB SRC_FILES "${CMAKE_CURRENT_SOURCE_DIR}/src/*.cpp")
 target_sources(ShamirShuffle PRIVATE ${SRC_FILES})
@@ -24,7 +30,6 @@ if(Boost_FOUND)
 endif()
 
 # MPI
-find_package(MPI REQUIRED)
 if (MPI_FOUND)
     include_directories(SYSTEM ${MPI_INCLUDE_PATH})
 else (MPI_FOUND)
@@ -81,7 +86,7 @@ if(GTest_FOUND)
         src/math_gadget.cpp
         src/Benes_network.cpp
     )
-    add_test(NAME mpc_communicator_tests COMMAND mpiexec -n ${MPI_NUM_PARTIES} ${CMAKE_CURRENT_BINARY_DIR}/test_mpc_communicator)
+    add_test(NAME mpc_communicator_tests COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/scripts/run_signed_mpi.py -n ${MPI_NUM_PARTIES} ${CMAKE_CURRENT_BINARY_DIR}/test_mpc_communicator)
     set_tests_properties(mpc_communicator_tests PROPERTIES
         ENVIRONMENT "OMPI_ALLOW_RUN_AS_ROOT=1;OMPI_ALLOW_RUN_AS_ROOT_CONFIRM=1"
     )
@@ -138,7 +143,7 @@ if(GTest_FOUND)
         src/math_gadget.cpp
         src/Benes_network.cpp
     )
-    add_test(NAME keller_based_shuffle_tests COMMAND mpiexec -n ${MPI_NUM_PARTIES} ${CMAKE_CURRENT_BINARY_DIR}/test_keller_based_shuffle)
+    add_test(NAME keller_based_shuffle_tests COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/scripts/run_signed_mpi.py -n ${MPI_NUM_PARTIES} ${CMAKE_CURRENT_BINARY_DIR}/test_keller_based_shuffle)
     set_tests_properties(keller_based_shuffle_tests PROPERTIES
         ENVIRONMENT "OMPI_ALLOW_RUN_AS_ROOT=1;OMPI_ALLOW_RUN_AS_ROOT_CONFIRM=1"
     )
@@ -186,8 +191,6 @@ target_sources(benchmark_shuffle PRIVATE
     src/Benes_network.cpp
 )
 set_target_properties(benchmark_shuffle PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR})
-find_package(Python3 REQUIRED COMPONENTS Interpreter)
-
 add_test(
     NAME network_sweep_model_tests
     COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tests/test_expand_network_sweeps.py

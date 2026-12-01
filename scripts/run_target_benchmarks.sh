@@ -158,10 +158,14 @@ run_one() {
     local len="$5"
     local run_id="$6"
     local output exit_code
+    local launcher=(mpiexec)
+    if [[ "$SECURITY_MODEL" == malicious ]]; then
+        launcher=(python3 "$SCRIPT_DIR/run_signed_mpi.py")
+    fi
 
     set +e
     output=$(timeout -k 2 "$TIME_LIMIT" env OMPI_ALLOW_RUN_AS_ROOT=1 OMPI_ALLOW_RUN_AS_ROOT_CONFIRM=1 \
-        mpiexec --timeout "$TIME_LIMIT" -n "$n" "$BENCHMARK_BIN" \
+        "${launcher[@]}" --timeout "$TIME_LIMIT" -n "$n" "$BENCHMARK_BIN" \
         --protocol "$benchmark_protocol" --security "$SECURITY_MODEL" --sz "$sz" --len "$len" \
         --run-id "$run_id" 2>/dev/null)
     exit_code=$?
