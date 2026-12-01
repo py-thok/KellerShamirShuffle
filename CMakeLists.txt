@@ -186,6 +186,25 @@ target_sources(benchmark_shuffle PRIVATE
     src/Benes_network.cpp
 )
 set_target_properties(benchmark_shuffle PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR})
+
+# 61-bit Mersenne-field variant (p = 2^61 - 1, 8-byte elements).
+add_executable(benchmark_shuffle_m61 tools/benchmark_shuffle.cpp)
+target_compile_definitions(benchmark_shuffle_m61 PRIVATE KSS_FIELD_61)
+target_include_directories(benchmark_shuffle_m61 PRIVATE include ${Boost_INCLUDE_DIRS} ${MPI_INCLUDE_PATH})
+target_link_libraries(benchmark_shuffle_m61 ${MPI_LIBRARIES} ${Boost_LIBRARIES})
+target_sources(benchmark_shuffle_m61 PRIVATE
+    src/secret_share.cpp
+    src/polynomial.cpp
+    src/field_int.cpp
+    src/random_dis.cpp
+    src/timer.cpp
+    src/mpc_log.cpp
+    src/math_gadget.cpp
+    src/Benes_network.cpp
+)
+set_target_properties(benchmark_shuffle_m61 PROPERTIES
+    OUTPUT_NAME benchmark_shuffle_m61
+    RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR})
 find_package(Python3 REQUIRED COMPONENTS Interpreter)
 
 add_test(

@@ -13,9 +13,17 @@ const uint128_t mod((uint128_t(1) << 127) - 1);
 const unsigned int mod2(((unsigned int)1<<31)-1);
 //const unsigned int mod2(19);
 //const unsigned int mod2(100003);
+
+// 61-bit Mersenne prime for the 2^61 experiment variant.
+inline const unsigned long long mod61((1ULL << 61) - 1);
 template <class Archive>
 void serialize(uint128_t& val, Archive& ar, const unsigned int version) {
 	val.serialize(ar, version);
+}
+
+template <class Archive>
+void serialize(unsigned long long& val, Archive& ar, const unsigned int version) {
+	ar & val;
 }
 
 template <class Archive>
@@ -384,10 +392,12 @@ inline std::ostream& operator<<(std::ostream& os, const field_int<fint, mul_fint
 }
 
 extern template class field_int<unsigned int, unsigned long long, mod2>;
+extern template class field_int<unsigned long long, uint128_t, mod61>;
 extern template class field_int<uint128_t, uint256_t, mod>;
 
 
 using field_int_32 = field_int<unsigned int, unsigned long long, mod2>;
+using field_int_61 = field_int<unsigned long long, uint128_t, mod61>;
 using field_int_128 = field_int<uint128_t, uint256_t, mod>;
 
 

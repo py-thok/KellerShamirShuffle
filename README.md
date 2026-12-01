@@ -33,6 +33,24 @@ make
 
 This builds the main executable `ShamirShuffle` and `benchmark_shuffle`.
 
+### 61-bit Mersenne field variant (fork addition)
+
+This fork adds `benchmark_shuffle_m61`, which instantiates the same protocols
+over `p = 2^61 - 1` (8-byte elements) instead of `p = 2^127 - 1`:
+
+```bash
+cmake -S . -B build_m61 -DCMAKE_BUILD_TYPE=Release
+cmake --build build_m61 --target benchmark_shuffle_m61 --parallel
+```
+
+The variant only changes the field; protocol logic, rounds, and element counts
+are identical. Communication accounting uses 8 B per element.
+
+**Statistical security caveat.** The soundness bound is `O(n*m/|F|)`. For
+`m = 2^20` this gives about 39.4 bit (n=3) and 37.7 bit (n=10), i.e. slightly
+below the paper's `kappa = 40`; it is only sufficient when the claimed
+parameter range satisfies `n*m <= 2^21` (for example `n <= 16`, `m <= 2^16`).
+
 **Number of parties:** The number of MPI parties is controlled by `MPI_NUM_PARTIES` in `CMakeLists.txt` (default: 5). Configure at build time:
 
 ```bash
