@@ -70,3 +70,42 @@ field_int_32 rand_small(field_int_32, std::mt19937& eng, int lambda) {
 	static thread_local std::uniform_int_distribution<uint32_t> dis(0, ~uint32_t(0));
 	return dis(eng) & ((uint32_t(1) << lambda) - 1);
 }
+
+// 61-bit Mersenne field (p = 2^61 - 1), 8-byte elements.
+inline field_int_61 rand_uniform(field_int_61, private_random_engine& eng) {
+	uint64_t x;
+	do {
+		x = eng() & ((uint64_t(1) << 61) - 1);
+	} while (x >= mod61);
+	return field_int_61(x);
+}
+
+inline field_int_61 rand_small(field_int_61, private_random_engine& eng, int lambda) {
+	if (lambda >= 61)
+		return rand_uniform(field_int_61(), eng);
+	uint64_t x;
+	do {
+		x = eng() & ((uint64_t(1) << lambda) - 1);
+	} while (x >= mod61);
+	return field_int_61(x);
+}
+
+inline field_int_61 rand_uniform(field_int_61, std::mt19937& eng) {
+	static thread_local std::uniform_int_distribution<uint64_t> dis(0, ~uint64_t(0));
+	uint64_t x;
+	do {
+		x = dis(eng) & ((uint64_t(1) << 61) - 1);
+	} while (x >= mod61);
+	return field_int_61(x);
+}
+
+inline field_int_61 rand_small(field_int_61, std::mt19937& eng, int lambda) {
+	static thread_local std::uniform_int_distribution<uint64_t> dis(0, ~uint64_t(0));
+	if (lambda >= 61)
+		return rand_uniform(field_int_61(), eng);
+	uint64_t x;
+	do {
+		x = dis(eng) & ((uint64_t(1) << lambda) - 1);
+	} while (x >= mod61);
+	return field_int_61(x);
+}

@@ -29,7 +29,11 @@
 
 namespace mpi = boost::mpi;
 
+#ifdef KSS_FIELD_61
+using mpc_int = field_int_61;
+#else
 using mpc_int = field_int_128;
+#endif
 
 struct BenchmarkResult {
     std::string protocol;
