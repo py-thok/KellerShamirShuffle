@@ -29,7 +29,9 @@
 
 namespace mpi = boost::mpi;
 
-#ifdef KSS_FIELD_61
+#ifdef KSS_FIELD_64
+using mpc_int = field_int_64;
+#elif defined(KSS_FIELD_61)
 using mpc_int = field_int_61;
 #else
 using mpc_int = field_int_128;
@@ -52,6 +54,8 @@ struct BenchmarkResult {
     double online_cpu_avg_sec = 0;
     double offline_cpu_max_sec = 0;
     double online_cpu_max_sec = 0;
+    double offline_wall_max_sec = 0;
+    double online_wall_max_sec = 0;
     double wall_clock_max_sec = 0;
     std::string status = "OK";
 };
@@ -98,6 +102,8 @@ static void reduce_result_across_parties(const mpi::communicator& world, Benchma
     r.online_cpu_avg_sec = average_across_parties(world, online_cpu);
     r.offline_cpu_max_sec = maximum_across_parties(world, offline_cpu);
     r.online_cpu_max_sec = maximum_across_parties(world, online_cpu);
+    r.offline_wall_max_sec = maximum_across_parties(world, r.offline_wall_max_sec);
+    r.online_wall_max_sec = maximum_across_parties(world, r.online_wall_max_sec);
     r.wall_clock_max_sec = maximum_across_parties(world, r.wall_clock_max_sec);
 }
 
@@ -156,13 +162,17 @@ static BenchmarkResult run_keller_shuffle(mpc_comm<mpc_int>& com, int sz, int le
     keller_shuffle(com, sz, &mani, len);
 
     com.clear_run_mani();
+    com.world.barrier();
+    auto w0 = std::chrono::steady_clock::now();
     std::clock_t t0 = std::clock();
     com.prepare(mani, false, false);
     std::clock_t t1 = std::clock();
+    auto w1 = std::chrono::steady_clock::now();
 
     r.offline_comm_avg_bytes = com.runtime_mani->cnt_comm;
     r.offline_rounds_max = com.runtime_mani->cnt_round;
     double offline_cpu = (t1 - t0) / static_cast<double>(CLOCKS_PER_SEC);
+    r.offline_wall_max_sec = std::chrono::duration<double>(w1 - w0).count();
 
     std::vector<mpc_int> plain(sz * len);
     if (com.me == 0) {
@@ -177,13 +187,17 @@ static BenchmarkResult run_keller_shuffle(mpc_comm<mpc_int>& com, int sz, int le
     com.share(0, val.data(), sz * len);
 
     com.clear_run_mani();
+    com.world.barrier();
+    auto w2 = std::chrono::steady_clock::now();
     std::clock_t t2 = std::clock();
     keller_shuffle(com, val, sz);
     std::clock_t t3 = std::clock();
+    auto w3 = std::chrono::steady_clock::now();
 
     r.online_comm_avg_bytes = com.runtime_mani->cnt_comm;
     r.online_rounds_max = com.runtime_mani->cnt_round;
     double online_cpu = (t3 - t2) / static_cast<double>(CLOCKS_PER_SEC);
+    r.online_wall_max_sec = std::chrono::duration<double>(w3 - w2).count();
 
     r.offline_cpu_avg_sec = offline_cpu;
     r.online_cpu_avg_sec = online_cpu;
@@ -200,13 +214,17 @@ static BenchmarkResult run_keller_based_our_shuffle(mpc_comm<mpc_int>& com, int 
     keller_based_our_shuffle(com, sz, &mani, len);
 
     com.clear_run_mani();
+    com.world.barrier();
+    auto w0 = std::chrono::steady_clock::now();
     std::clock_t t0 = std::clock();
     com.prepare(mani, false, false);
     std::clock_t t1 = std::clock();
+    auto w1 = std::chrono::steady_clock::now();
 
     r.offline_comm_avg_bytes = com.runtime_mani->cnt_comm;
     r.offline_rounds_max = com.runtime_mani->cnt_round;
     double offline_cpu = (t1 - t0) / static_cast<double>(CLOCKS_PER_SEC);
+    r.offline_wall_max_sec = std::chrono::duration<double>(w1 - w0).count();
 
     std::vector<mpc_int> plain(sz * len);
     if (com.me == 0) {
@@ -221,13 +239,17 @@ static BenchmarkResult run_keller_based_our_shuffle(mpc_comm<mpc_int>& com, int 
     com.share(0, val.data(), sz * len);
 
     com.clear_run_mani();
+    com.world.barrier();
+    auto w2 = std::chrono::steady_clock::now();
     std::clock_t t2 = std::clock();
     keller_based_our_shuffle(com, val, sz);
     std::clock_t t3 = std::clock();
+    auto w3 = std::chrono::steady_clock::now();
 
     r.online_comm_avg_bytes = com.runtime_mani->cnt_comm;
     r.online_rounds_max = com.runtime_mani->cnt_round;
     double online_cpu = (t3 - t2) / static_cast<double>(CLOCKS_PER_SEC);
+    r.online_wall_max_sec = std::chrono::duration<double>(w3 - w2).count();
 
     r.offline_cpu_avg_sec = offline_cpu;
     r.online_cpu_avg_sec = online_cpu;
@@ -306,6 +328,8 @@ int main(int argc, char* argv[]) {
         reduce_result_across_parties(world, r);
 
         if (world.rank() == 0) {
+            std::cerr << "PHASE_WALL offline_wall_max_sec=" << r.offline_wall_max_sec
+                      << " online_wall_max_sec=" << r.online_wall_max_sec << "\n";
             print_csv(r);
         }
     } catch (const std::exception& e) {

@@ -1,4 +1,5 @@
 #pragma once
+#include <type_traits>
 #include <boost/multiprecision/cpp_int.hpp> 
 #include <boost/serialization/access.hpp>
 
@@ -16,6 +17,23 @@ const unsigned int mod2(((unsigned int)1<<31)-1);
 
 // 61-bit Mersenne prime for the 2^61 experiment variant.
 inline const unsigned long long mod61((1ULL << 61) - 1);
+// 64-bit Goldilocks prime (p = 2^64 - 2^32 + 1), 8-byte elements.
+inline const unsigned long long mod64(0xFFFFFFFF00000001ULL);
+
+inline unsigned long long goldilocks_mul(unsigned long long a, unsigned long long b) {
+	constexpr unsigned long long EPS = 0xFFFFFFFFULL; // 2^32 - 1
+	unsigned __int128 x = static_cast<unsigned __int128>(a) * b;
+	unsigned long long x_lo = static_cast<unsigned long long>(x);
+	unsigned long long x_mid = static_cast<unsigned long long>((x >> 64) & EPS);
+	unsigned long long x_hi = static_cast<unsigned long long>(x >> 96);
+	unsigned long long t1 = x_lo - x_hi;
+	if (x_lo < x_hi) t1 -= EPS;
+	unsigned long long t2 = x_mid * EPS;
+	unsigned long long res = t1 + t2;
+	if (res < t1) res += EPS;
+	if (res >= mod64) res -= mod64;
+	return res;
+}
 template <class Archive>
 void serialize(uint128_t& val, Archive& ar, const unsigned int version) {
 	val.serialize(ar, version);
@@ -142,9 +160,9 @@ inline void exgcd(fint a, fint b, fint& x, fint& y) {
 	}
 	exgcd<fint, mul_fint, mod>(b, a % b, y, x);
 
-	fint t = static_cast<fint>(((a / b * mul_fint(x)) % mod));
-	y += mod - t;
-	if (y >= mod) y -= mod;
+	fint t = static_cast<fint>((static_cast<mul_fint>(a / b) * static_cast<mul_fint>(x)) % mod);
+	if (y >= t) y -= t;
+	else y += (mod - t);
 	//y -= (a / b * x) % mod;
 	//y -= static_cast<long long>(a / b) * x % mod;
 	//y %= mod;
@@ -202,26 +220,38 @@ inline field_int<fint, mul_fint, mod>::field_int(uint256_t v)
 
 template <typename fint, typename mul_fint, const fint& mod>
 inline field_int<fint, mul_fint, mod> field_int<fint, mul_fint, mod>::operator+(const field_int<fint, mul_fint, mod>& i) const {
-	return (val + i.val) % mod;
+	fint diff = mod - i.val;
+	field_int<fint, mul_fint, mod> res;
+	res.val = (val >= diff) ? (val - diff) : (val + i.val);
+	return res;
 }
 
 
 template <typename fint, typename mul_fint, const fint& mod>
 inline field_int<fint, mul_fint, mod> field_int<fint, mul_fint, mod>::operator-(const field_int<fint, mul_fint, mod>& i) const {
-	if (val > i.val) return val - i.val;
-	return val + (mod - i.val);
+	field_int<fint, mul_fint, mod> res;
+	res.val = (val >= i.val) ? (val - i.val) : (val + (mod - i.val));
+	return res;
 }
 
 
 template <typename fint, typename mul_fint, const fint& mod>
 inline field_int<fint, mul_fint, mod> field_int<fint, mul_fint, mod>::operator*(const field_int<fint, mul_fint, mod>& i) const {
-	return field_int((static_cast<mul_fint>(val) * i.val) % mod);
+	field_int<fint, mul_fint, mod> res;
+	if constexpr (std::is_same_v<fint, unsigned long long> && std::is_same_v<mul_fint, unsigned __int128>) {
+		if (mod == mod64) {
+			res.val = goldilocks_mul(val, i.val);
+			return res;
+		}
+	}
+	res.val = static_cast<fint>((static_cast<mul_fint>(val) * i.val) % mod);
+	return res;
 }
 
 
 template <typename fint, typename mul_fint, const fint& mod>
 inline field_int<fint, mul_fint, mod> field_int<fint, mul_fint, mod>::operator/(const field_int<fint, mul_fint, mod>& i) const {
-	return field_int((static_cast<mul_fint>(val) * i.inverse().val) % mod);
+	return *this * i.inverse();
 }
 
 template<typename fint, typename mul_fint, const fint& mod>
@@ -239,21 +269,28 @@ inline field_int<fint, mul_fint, mod> field_int<fint, mul_fint, mod>::operator&(
 
 template <typename fint, typename mul_fint, const fint& mod>
 inline field_int<fint, mul_fint, mod>& field_int<fint, mul_fint, mod>::operator+=(const field_int<fint, mul_fint, mod>& i) {
-	val = (val + i.val) % mod;
+	fint diff = mod - i.val;
+	val = (val >= diff) ? (val - diff) : (val + i.val);
 	return *this;
 }
 
 
 template <typename fint, typename mul_fint, const fint& mod>
 inline field_int<fint, mul_fint, mod>& field_int<fint, mul_fint, mod>::operator-=(const field_int<fint, mul_fint, mod>& i) {
-	if (val < i.val) val = (val + (mod - i.val)) % mod;
-	else val -= i.val;
+	if (val >= i.val) val -= i.val;
+	else val += (mod - i.val);
 	return *this;
 }
 
 
 template <typename fint, typename mul_fint, const fint& mod>
 inline field_int<fint, mul_fint, mod>& field_int<fint, mul_fint, mod>::operator*=(const field_int<fint, mul_fint, mod>& i) {
+	if constexpr (std::is_same_v<fint, unsigned long long> && std::is_same_v<mul_fint, unsigned __int128>) {
+		if (mod == mod64) {
+			val = goldilocks_mul(val, i.val);
+			return *this;
+		}
+	}
 	val = static_cast<fint>((static_cast<mul_fint>(val) * i.val) % mod);
 	return *this;
 }
@@ -287,28 +324,45 @@ inline field_int<fint, mul_fint, mod>& field_int<fint, mul_fint, mod>::operator>
 
 template <typename fint, typename mul_fint, const fint& mod>
 inline field_int<fint, mul_fint, mod> field_int<fint, mul_fint, mod>::operator+(const fint i) const {
-	return (val + i) % mod;
+	fint r = (i >= mod) ? (i % mod) : i;
+	fint diff = mod - r;
+	field_int<fint, mul_fint, mod> res;
+	res.val = (val >= diff) ? (val - diff) : (val + r);
+	return res;
 }
 
 
 template <typename fint, typename mul_fint, const fint& mod>
 inline field_int<fint, mul_fint, mod> field_int<fint, mul_fint, mod>::operator-(const fint i) const
 {
-	if (val < i) return (val + (mod - i)) % mod;
-	return val - i;
+	fint r = (i >= mod) ? (i % mod) : i;
+	field_int<fint, mul_fint, mod> res;
+	res.val = (val >= r) ? (val - r) : (val + (mod - r));
+	return res;
 }
 
 
 template <typename fint, typename mul_fint, const fint& mod>
 inline field_int<fint, mul_fint, mod> field_int<fint, mul_fint, mod>::operator-() const {
-	return field_int(mod - val);
+	field_int<fint, mul_fint, mod> res;
+	res.val = (val == 0) ? fint(0) : (mod - val);
+	return res;
 }
 
 
 template <typename fint, typename mul_fint, const fint& mod>
 inline field_int<fint, mul_fint, mod> field_int<fint, mul_fint, mod>::operator*(const fint i) const
 {
-	return field_int((static_cast<mul_fint>(val) * i) % mod);
+	fint r = (i >= mod) ? (i % mod) : i;
+	field_int<fint, mul_fint, mod> res;
+	if constexpr (std::is_same_v<fint, unsigned long long> && std::is_same_v<mul_fint, unsigned __int128>) {
+		if (mod == mod64) {
+			res.val = goldilocks_mul(val, r);
+			return res;
+		}
+	}
+	res.val = static_cast<fint>((static_cast<mul_fint>(val) * r) % mod);
+	return res;
 }
 
 
@@ -316,15 +370,18 @@ inline field_int<fint, mul_fint, mod> field_int<fint, mul_fint, mod>::operator*(
 
 template <typename fint, typename mul_fint, const fint& mod>
 inline field_int<fint, mul_fint, mod> field_int<fint, mul_fint, mod>::operator/(const fint i) const {
+	fint r = (i >= mod) ? (i % mod) : i;
 	fint x, y;
-	exgcd<fint, mul_fint, mod>(i, mod, x, y);
-	return field_int((static_cast<mul_fint>(val) * x) % mod);
+	exgcd<fint, mul_fint, mod>(r, mod, x, y);
+	field_int<fint, mul_fint, mod> res;
+	res.val = static_cast<fint>((static_cast<mul_fint>(val) * x) % mod);
+	return res;
 }
 
 template<typename fint, typename mul_fint, const fint& mod>
 inline field_int<fint, mul_fint, mod> field_int<fint, mul_fint, mod>::operator<<(int i) const
 {
-	return field_int<fint, mul_fint, mod>(mul_fint(val) << i);
+	return field_int<fint, mul_fint, mod>(static_cast<fint>((mul_fint(val) << i) % mod));
 }
 
 template<typename fint, typename mul_fint, const fint& mod>
@@ -393,11 +450,13 @@ inline std::ostream& operator<<(std::ostream& os, const field_int<fint, mul_fint
 
 extern template class field_int<unsigned int, unsigned long long, mod2>;
 extern template class field_int<unsigned long long, uint128_t, mod61>;
+extern template class field_int<unsigned long long, unsigned __int128, mod64>;
 extern template class field_int<uint128_t, uint256_t, mod>;
 
 
 using field_int_32 = field_int<unsigned int, unsigned long long, mod2>;
 using field_int_61 = field_int<unsigned long long, uint128_t, mod61>;
+using field_int_64 = field_int<unsigned long long, unsigned __int128, mod64>;
 using field_int_128 = field_int<uint128_t, uint256_t, mod>;
 
 

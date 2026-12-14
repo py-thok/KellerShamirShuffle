@@ -109,3 +109,44 @@ inline field_int_61 rand_small(field_int_61, std::mt19937& eng, int lambda) {
 	} while (x >= mod61);
 	return field_int_61(x);
 }
+
+// 64-bit Goldilocks field (p = 2^64 - 2^32 + 1), 8-byte elements.
+inline field_int_64 rand_uniform(field_int_64, private_random_engine& eng) {
+	uint64_t x;
+	do {
+		x = eng();
+	} while (x >= mod64);
+	return field_int_64(x);
+}
+
+inline field_int_64 rand_small(field_int_64, private_random_engine& eng, int lambda) {
+	if (lambda >= 64)
+		return rand_uniform(field_int_64(), eng);
+	uint64_t mask = (uint64_t(1) << lambda) - 1;
+	uint64_t x;
+	do {
+		x = eng() & mask;
+	} while (x >= mod64);
+	return field_int_64(x);
+}
+
+inline field_int_64 rand_uniform(field_int_64, std::mt19937& eng) {
+	static thread_local std::uniform_int_distribution<uint64_t> dis(0, ~uint64_t(0));
+	uint64_t x;
+	do {
+		x = dis(eng);
+	} while (x >= mod64);
+	return field_int_64(x);
+}
+
+inline field_int_64 rand_small(field_int_64, std::mt19937& eng, int lambda) {
+	static thread_local std::uniform_int_distribution<uint64_t> dis(0, ~uint64_t(0));
+	if (lambda >= 64)
+		return rand_uniform(field_int_64(), eng);
+	uint64_t mask = (uint64_t(1) << lambda) - 1;
+	uint64_t x;
+	do {
+		x = dis(eng) & mask;
+	} while (x >= mod64);
+	return field_int_64(x);
+}
