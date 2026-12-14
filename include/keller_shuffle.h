@@ -261,6 +261,91 @@ inline keller_shuffle_handle<mpc_int> instantiate_keller_shuffle_handle(
 		h.perm_precomputed.push_back(std::move(precomputed));
 	}
 
+	if (com.is_malicious()) {
+		size_t total_switches = 0;
+		for (const auto& task : all_tasks) total_switches += task.size();
+		if (total_switches > 0) {
+			const size_t k = normalized_participants.size();
+			const size_t msg_len = total_switches + 1; // M switch bits + 1 VSS mask
+			std::vector<std::vector<mpc_int>> recv_bufs(k, std::vector<mpc_int>(msg_len));
+			std::vector<std::vector<mpc_int>> send_bufs;
+			std::vector<mpi::request> reqs;
+			reqs.reserve(k + static_cast<size_t>(n));
+			int my_dealer_idx = -1;
+			for (size_t idx = 0; idx != k; ++idx) {
+				const int dealer = normalized_participants[idx];
+				if (dealer == com.me) {
+					my_dealer_idx = static_cast<int>(idx);
+				} else {
+					reqs.push_back(com.world.irecv(dealer, 17, recv_bufs[idx].data(), msg_len));
+				}
+			}
+			if (my_dealer_idx >= 0) {
+				send_bufs.resize(n);
+				for (int to = 0; to != n; ++to) {
+					if (to != com.me) send_bufs[to].resize(msg_len);
+				}
+				std::vector<mpc_int> shares(n);
+				size_t pos = 0;
+				for (size_t bat = 0; bat != all_tasks.size(); ++bat) {
+					const auto& task = all_tasks[bat];
+					for (size_t sw = 0; sw != task.size(); ++sw, ++pos) {
+						if (task[sw].size() != 2) {
+							throw std::runtime_error("instantiate_keller_shuffle_handle: batch_size=1 must produce 2-input switches");
+						}
+						const int left = task[sw][0];
+						const int right = task[sw][1];
+						const int dest_left = perm_tasks[my_dealer_idx][bat][left];
+						if (dest_left != left && dest_left != right) {
+							throw std::runtime_error("instantiate_keller_shuffle_handle: invalid 2-input switch destination");
+						}
+						const mpc_int bit = (dest_left == right) ? mpc_int(1) : mpc_int(0);
+						com.share_secret_fast_t(bit, shares.data());
+						recv_bufs[my_dealer_idx][pos] = shares[com.me];
+						for (int to = 0; to != n; ++to) {
+							if (to != com.me) send_bufs[to][pos] = shares[to];
+						}
+					}
+				}
+				const mpc_int mask_secret = rand_uniform(mpc_int(), com.private_rng);
+				com.share_secret_fast_t(mask_secret, shares.data());
+				recv_bufs[my_dealer_idx][total_switches] = shares[com.me];
+				for (int to = 0; to != n; ++to) {
+					if (to != com.me) send_bufs[to][total_switches] = shares[to];
+				}
+				for (int to = 0; to != n; ++to) {
+					if (to == com.me) continue;
+					reqs.push_back(com.world.isend(to, 17, send_bufs[to].data(), msg_len));
+					com.runtime_mani->cnt_comm += msg_len * sizeof(mpc_int);
+				}
+			}
+			mpi::wait_all(reqs.begin(), reqs.end());
+			com.runtime_mani->cnt_round += 1;
+
+			// Batched Lindell-Nof / GSZ20 VSS consistency check across all k dealers.
+			std::vector<const mpc_int*> batch_ptrs(k);
+			std::vector<mpc_int> batch_masks(k);
+			for (size_t idx = 0; idx != k; ++idx) {
+				batch_ptrs[idx] = recv_bufs[idx].data();
+				batch_masks[idx] = recv_bufs[idx][total_switches];
+			}
+			com.verify_batch_shares_malicious(batch_ptrs, batch_masks, total_switches,
+				"keller_shuffle malicious switch-bit VSS failed");
+
+			for (size_t idx = 0; idx != k; ++idx) {
+				size_t pos = 0;
+				for (size_t bat = 0; bat != all_tasks.size(); ++bat) {
+					const size_t num_switches = all_tasks[bat].size();
+					std::copy_n(recv_bufs[idx].data() + pos, num_switches,
+						h.perm_precomputed[idx].switch_bits[bat].data());
+					pos += num_switches;
+				}
+			}
+		}
+		keller_shuffle_detail::verify_switch_bits_malicious(com, h);
+		return h;
+	}
+
 	for (size_t bat = 0; bat != all_tasks.size(); ++bat) {
 		const auto& task = all_tasks[bat];
 		const size_t num_switches = task.size();
@@ -282,8 +367,7 @@ inline keller_shuffle_handle<mpc_int> instantiate_keller_shuffle_handle(
 						throw std::runtime_error("instantiate_keller_shuffle_handle: invalid 2-input switch destination");
 					}
 					mpc_int bit = (dest_left == right) ? mpc_int(1) : mpc_int(0);
-					polynomial<mpc_int> P = com.is_malicious()
-						? com.sss.share(bit, com.private_rng) : com.sss.share(bit, com.eng);
+					polynomial<mpc_int> P = com.sss.share(bit, com.eng);
 					bits[sw] = P(dealer + 1);
 					for (int to = 0; to != n; ++to) {
 						if (to == dealer) continue;
@@ -300,9 +384,6 @@ inline keller_shuffle_handle<mpc_int> instantiate_keller_shuffle_handle(
 		}
 		mpi::wait_all(req.begin(), req.end());
 		com.runtime_mani->cnt_round += 1;
-	}
-	if (com.is_malicious()) {
-		keller_shuffle_detail::verify_switch_bits_malicious(com, h);
 	}
 	return h;
 }
@@ -368,6 +449,9 @@ void keller_shuffle_on(mpc_comm<mpc_int>& com, vectors<mpc_int>& val, int sz) {
 	for (const auto& precomputed : h.perm_precomputed) {
 		keller_shuffle_detail::keller_permute_row_online(com, val, precomputed);
 	}
+	if (com.is_malicious()) {
+		com.flush_malicious_verifications();
+	}
 }
 
 /*
@@ -397,6 +481,9 @@ void keller_shuffle_on(mpc_comm<mpc_int>& com, vectors<mpc_int> val[], int sz) {
 	}
 	for (const auto& precomputed : h.perm_precomputed) {
 		keller_shuffle_detail::keller_permute_row_online(com, flat_val, precomputed);
+	}
+	if (com.is_malicious()) {
+		com.flush_malicious_verifications();
 	}
 	for (int i = 0; i < sz; ++i) {
 		for (size_t j = 0; j != len; ++j) {

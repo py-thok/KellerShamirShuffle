@@ -28,7 +28,7 @@ public:
         return words[next++];
     }
 private:
-    std::array<result_type, 256> words{};
+    std::array<result_type, 4096> words{};
     size_t next = words.size();
 };
 

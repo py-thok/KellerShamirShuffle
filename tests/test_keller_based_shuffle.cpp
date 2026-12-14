@@ -194,13 +194,59 @@ TEST_F(KellerBasedShuffleTest, MaliciousOnlineVectorCommunication) {
         return mpi::all_reduce(mc.world, sent, std::plus<size_t>());
     };
 
-    const size_t single = online_bytes(1);
-    const size_t eight = online_bytes(8);
-    // Per additional element across the network: n(n-1) shares to multiply
-    // beta*x, 2(n-1) each for the initial opening and final broadcast, and
-    // two fields on each of the k-1 private hops. Signatures have fixed size.
+    // Compare 64 vs 16 rows (both >= n, exercising load-balanced DN07 King mul).
+    // Linear per-element network cost:
+    //   (2t + n - 1) for DN07 beta*x, 2(n-1) initial opening, 2(n-1) final broadcast,
+    //   and 2(k-1) private hops. GSZ20/BGIN19 folding adds only O(log N) bytes.
+    const size_t small_run = online_bytes(16);
+    const size_t large_run = online_bytes(64);
     const size_t k = mc.n / 2 + 1;
-    EXPECT_EQ(eight - single, 7 * sizeof(mpc_int) * ((mc.n - 1) * (mc.n + 4) + 2 * (k - 1)));
+    const size_t linear_per_elem =
+        sizeof(mpc_int) * ((2 * mc.thres + mc.n - 1) + 4 * (mc.n - 1) + 2 * (k - 1));
+    const size_t expected_linear = (64 - 16) * linear_per_elem;
+    const size_t diff = large_run - small_run;
+    const size_t log_verify_bound = 32 * static_cast<size_t>(mc.n) * static_cast<size_t>(mc.n - 1) * sizeof(mpc_int);
+    EXPECT_GE(diff, expected_linear);
+    EXPECT_LE(diff, expected_linear + log_verify_bound);
+}
+
+TEST_F(KellerBasedShuffleTest, MaliciousKellerShufflePrepareThenShuffle) {
+    const int sz = 16;
+    const int len = 2;
+
+    mpc_comm<mpc_int> mc(*g_env, *g_world, security_model::malicious);
+    std::vector<mpc_int> plain(sz * len);
+    if (mc.me == 0) {
+        for (int i = 0; i < sz * len; ++i) plain[i] = static_cast<int>(i + 10);
+    }
+    mpi::broadcast(mc.world, plain.data(), sz * len, 0);
+
+    mpc_manifest<mpc_int> mani(security_model::malicious);
+    keller_shuffle(mc, sz, &mani, len);
+    mc.prepare(mani, false, false);
+
+    vectors<mpc_int> val(sz, len);
+    for (int i = 0; i < sz; ++i)
+        for (int j = 0; j < len; ++j)
+            val[i][j] = plain[i * len + j];
+    mc.share(0, val.data(), sz * len);
+
+    keller_shuffle(mc, val, sz);
+    auto remaining = mc.get_rand_resource_counts();
+    EXPECT_EQ(remaining.rand_double_pairs, 0u);
+
+    mc.recon(val.data(), sz * len);
+    std::vector<std::vector<mpc_int>> in_rows(sz, std::vector<mpc_int>(len));
+    std::vector<std::vector<mpc_int>> out_rows(sz, std::vector<mpc_int>(len));
+    for (int i = 0; i < sz; ++i) {
+        for (int j = 0; j < len; ++j) {
+            in_rows[i][j] = plain[i * len + j];
+            out_rows[i][j] = val[i][j];
+        }
+    }
+    std::sort(in_rows.begin(), in_rows.end());
+    std::sort(out_rows.begin(), out_rows.end());
+    EXPECT_EQ(in_rows, out_rows);
 }
 
 TEST_F(KellerBasedShuffleTest, MaliciousDetectsCorruptedPartialVerificationDigest) {

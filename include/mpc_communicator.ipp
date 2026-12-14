@@ -89,6 +89,7 @@ mpc_comm<mpc_int>::mpc_comm(mpi::environment& _env, mpi::communicator& _world,
 	if (is_malicious()) {
 		if (n < 3) throw std::invalid_argument("malicious Shamir MPC requires at least three parties");
 		authenticated = std::make_unique<authenticated_broadcast>(world, thres);
+		init_dn07_tables();
 	}
 	else eng.seed(me);
 	if (me != 0) {
@@ -187,6 +188,281 @@ void mpc_comm<mpc_int>::share_semi_honest(int who, std::vector<mpc_int>& val, si
 }
 
 template<typename mpc_int>
+void mpc_comm<mpc_int>::init_dn07_tables()
+{
+	dn_extract_g_ = n - thres;
+	vandermonde_.assign(dn_extract_g_, std::vector<mpc_int>(n));
+	for (int c = 0; c < n; ++c) {
+		const mpc_int x(c + 1);
+		mpc_int p(1);
+		for (int r = 0; r < dn_extract_g_; ++r) {
+			vandermonde_[r][c] = p;
+			p *= x;
+		}
+	}
+
+	const int rem_t = n - thres;
+	extrap_t_.assign(rem_t, std::vector<mpc_int>(thres + 1));
+	for (int idx = 0; idx < rem_t; ++idx) {
+		const mpc_int target(thres + 1 + idx);
+		for (int u = 0; u <= thres; ++u) {
+			mpc_int num(1), den(1);
+			for (int v = 0; v <= thres; ++v) {
+				if (u == v) continue;
+				num *= target - mpc_int(v);
+				den *= mpc_int(u) - mpc_int(v);
+			}
+			extrap_t_[idx][u] = num / den;
+		}
+	}
+
+	const int rem_2t = n - mul_thres;
+	extrap_2t_.assign(rem_2t, std::vector<mpc_int>(mul_thres + 1));
+	for (int idx = 0; idx < rem_2t; ++idx) {
+		const mpc_int target(mul_thres + 1 + idx);
+		for (int u = 0; u <= mul_thres; ++u) {
+			mpc_int num(1), den(1);
+			for (int v = 0; v <= mul_thres; ++v) {
+				if (u == v) continue;
+				num *= target - mpc_int(v);
+				den *= mpc_int(u) - mpc_int(v);
+			}
+			extrap_2t_[idx][u] = num / den;
+		}
+	}
+
+	dn_hash_ctx_.reset(EVP_MD_CTX_new());
+	if (!dn_hash_ctx_) throw std::runtime_error("failed to allocate SHA-256 context");
+	dn_transcript_reset();
+}
+
+template<typename mpc_int>
+void mpc_comm<mpc_int>::dn_transcript_reset()
+{
+	if (!dn_hash_ctx_) return;
+	if (EVP_DigestInit_ex(dn_hash_ctx_.get(), EVP_sha256(), nullptr) != 1) {
+		throw std::runtime_error("SHA-256 init failed");
+	}
+	dn_transcript_dirty_ = false;
+}
+
+template<typename mpc_int>
+void mpc_comm<mpc_int>::dn_transcript_update_bytes(const unsigned char* data, size_t len)
+{
+	if (!len) return;
+	if (EVP_DigestUpdate(dn_hash_ctx_.get(), data, len) != 1) {
+		throw std::runtime_error("SHA-256 update failed");
+	}
+	dn_transcript_dirty_ = true;
+}
+
+template<typename mpc_int>
+void mpc_comm<mpc_int>::dn_transcript_update_fields(const mpc_int* data, size_t count)
+{
+	if (!count) return;
+	const size_t width = (mpc_int::bit_length() + 7) / 8;
+	constexpr size_t CHUNK = 4096;
+	std::vector<unsigned char> buf_bytes(std::min(count, CHUNK) * width);
+	for (size_t pos = 0; pos < count; pos += CHUNK) {
+		const size_t len = std::min(CHUNK, count - pos);
+		for (size_t i = 0; i < len; ++i) {
+			auto x = data[pos + i].val;
+			for (size_t j = width; j > 0; --j) {
+				buf_bytes[i * width + j - 1] = static_cast<unsigned char>(x & 255);
+				x >>= 8;
+			}
+		}
+		dn_transcript_update_bytes(buf_bytes.data(), len * width);
+	}
+}
+
+template<typename mpc_int>
+void mpc_comm<mpc_int>::dn_transcript_certify(bool local_ok, mpc_manifest<mpc_int>* mani)
+{
+	if (!is_malicious()) return;
+	auto& counters = *(mani ? mani : runtime_mani);
+	counters.cnt_round += 1 + thres + 1;
+	if (mani) {
+		counters.cnt_comm += static_cast<size_t>(n - 1) *
+			(authenticated_broadcast::signature_size + thres + 1);
+		return;
+	}
+	std::array<unsigned char, SHA256_DIGEST_LENGTH> digest{};
+	unsigned int dlen = 0;
+	if (EVP_DigestFinal_ex(dn_hash_ctx_.get(), digest.data(), &dlen) != 1 || dlen != digest.size()) {
+		throw std::runtime_error("SHA-256 final failed");
+	}
+	dn_transcript_reset();
+	if (!authenticated->certify(digest, local_ok, counters.cnt_comm)) {
+		throw std::runtime_error("malicious DN07 transcript equivocation or verification failure");
+	}
+}
+
+template<typename mpc_int>
+void mpc_comm<mpc_int>::share_secret_fast_t(const mpc_int& secret, mpc_int* out_shares)
+{
+	// Sample f(1)..f(t) uniformly and extrapolate f(t+1)..f(n) from (f(0)=secret, f(1)..f(t)).
+	for (int p = 0; p < thres; ++p) {
+		out_shares[p] = rand_uniform(mpc_int(), private_rng);
+	}
+	const int rem = n - thres;
+	for (int idx = 0; idx < rem; ++idx) {
+		const auto& row = extrap_t_[idx];
+		mpc_int acc = row[0] * secret;
+		for (int u = 1; u <= thres; ++u) {
+			acc += row[u] * out_shares[u - 1];
+		}
+		out_shares[thres + idx] = acc;
+	}
+}
+
+template<typename mpc_int>
+void mpc_comm<mpc_int>::share_secret_fast_2t(const mpc_int& secret, mpc_int* out_shares)
+{
+	// Sample f(1)..f(2t) uniformly and extrapolate f(2t+1)..f(n) from (f(0)=secret, f(1)..f(2t)).
+	for (int p = 0; p < mul_thres; ++p) {
+		out_shares[p] = rand_uniform(mpc_int(), private_rng);
+	}
+	const int rem = n - mul_thres;
+	for (int idx = 0; idx < rem; ++idx) {
+		const auto& row = extrap_2t_[idx];
+		mpc_int acc = row[0] * secret;
+		for (int u = 1; u <= mul_thres; ++u) {
+			acc += row[u] * out_shares[u - 1];
+		}
+		out_shares[mul_thres + idx] = acc;
+	}
+}
+
+template<typename mpc_int>
+mpc_int mpc_comm<mpc_int>::combine_multilinear_chunked(const std::vector<mpc_int>& theta,
+	const mpc_int* data, size_t count, size_t stride, const mpc_int& mask) const
+{
+	if (count == 0) return mask;
+	const size_t lo_bits = std::min<size_t>(theta.size(), 16);
+	const size_t lo_size = size_t(1) << lo_bits;
+	std::vector<mpc_int> w_lo(lo_size);
+	w_lo[0] = mpc_int(1);
+	for (size_t b = 0; b < lo_bits; ++b) {
+		const size_t step = size_t(1) << b;
+		const mpc_int tb = theta[b];
+		for (size_t i = 0; i < step; ++i) {
+			w_lo[step + i] = w_lo[i] * tb;
+		}
+	}
+	mpc_int acc = mask;
+	size_t hi = 0;
+	for (size_t base = 0; base <= count; base += lo_size, ++hi) {
+		mpc_int w_hi(1);
+		for (size_t tmp = hi, b = 0; tmp > 0; tmp >>= 1, ++b) {
+			if (tmp & 1) w_hi *= theta[16 + b];
+		}
+		const size_t lo_start = (hi == 0) ? 1 : 0;
+		const size_t lo_end = std::min(lo_size, count + 1 - base);
+		mpc_int chunk_acc(0);
+		for (size_t lo = lo_start; lo < lo_end; ++lo) {
+			chunk_acc += w_lo[lo] * data[(base + lo - 1) * stride];
+		}
+		acc += (hi == 0) ? chunk_acc : (w_hi * chunk_acc);
+	}
+	return acc;
+}
+
+template<typename mpc_int>
+void mpc_comm<mpc_int>::exchange_all_to_all_fields(const mpc_int* local, size_t count,
+	std::vector<mpc_int>& all_out, mpc_manifest<mpc_int>* mani)
+{
+	auto& counters = *(mani ? mani : runtime_mani);
+	counters.cnt_round += 1;
+	if (mani) {
+		counters.cnt_comm += static_cast<size_t>(n - 1) * count * sizeof(mpc_int);
+		return;
+	}
+	all_out.resize(static_cast<size_t>(n) * count);
+	std::copy_n(local, count, all_out.data() + static_cast<size_t>(me) * count);
+	std::vector<mpi::request> reqs;
+	reqs.reserve(2 * static_cast<size_t>(n - 1));
+	for (int peer = 0; peer < n; ++peer) {
+		if (peer == me) continue;
+		reqs.push_back(world.irecv(peer, 17, all_out.data() + static_cast<size_t>(peer) * count, count));
+	}
+	for (int peer = 0; peer < n; ++peer) {
+		if (peer == me) continue;
+		reqs.push_back(world.isend(peer, 17, local, count));
+		counters.cnt_comm += count * sizeof(mpc_int);
+	}
+	mpi::wait_all(reqs.begin(), reqs.end());
+}
+
+template<typename mpc_int>
+void mpc_comm<mpc_int>::verify_batch_shares_raw(const std::vector<const mpc_int*>& batch_shares,
+	const std::vector<mpc_int>& batch_masks, size_t per_batch_count,
+	size_t stride, const char* err_msg, mpc_manifest<mpc_int>* mani)
+{
+	const size_t num_batches = batch_shares.size();
+	if (num_batches == 0 || per_batch_count == 0) return;
+	size_t d = 1;
+	while ((size_t(1) << d) <= per_batch_count) ++d;
+
+	// Generate d challenge shares (1 round), exchange all-to-all (1 round),
+	// exchange num_batches check scalars all-to-all (1 round), then certify once.
+	std::vector<mpc_int> chal_shares(mani ? 0 : d);
+	generate_random_shares_dn07(mani ? nullptr : chal_shares.data(), d, /*verify_vss=*/false, mani);
+	std::vector<mpc_int> all_chal;
+	exchange_all_to_all_fields(mani ? nullptr : chal_shares.data(), d, all_chal, mani);
+
+	bool local_ok = true;
+	std::vector<mpc_int> theta(mani ? 0 : d);
+	std::vector<mpc_int> checks(mani ? 0 : num_batches);
+	const auto all_ids = mpc_comm_detail::cyclic_share_ids(0, n, n);
+	if (!mani) {
+		std::vector<mpc_int*> chal_ptrs(n);
+		for (int rank = 0; rank < n; ++rank) {
+			chal_ptrs[rank] = all_chal.data() + static_cast<size_t>(rank) * d;
+		}
+		if (!reconstruct_checked(all_ids, chal_ptrs, theta.data(), d, thres, sss)) {
+			local_ok = false;
+		}
+		dn_transcript_update_fields(all_chal.data(), all_chal.size());
+		for (size_t b = 0; b < num_batches; ++b) {
+			checks[b] = combine_multilinear_chunked(theta, batch_shares[b], per_batch_count, stride, batch_masks[b]);
+		}
+	}
+
+	std::vector<mpc_int> all_checks;
+	exchange_all_to_all_fields(mani ? nullptr : checks.data(), num_batches, all_checks, mani);
+	if (!mani) {
+		std::vector<mpc_int*> chk_ptrs(n);
+		for (int rank = 0; rank < n; ++rank) {
+			chk_ptrs[rank] = all_checks.data() + static_cast<size_t>(rank) * num_batches;
+		}
+		std::vector<mpc_int> opened(num_batches);
+		if (!reconstruct_checked(all_ids, chk_ptrs, opened.data(), num_batches, thres, sss)) {
+			local_ok = false;
+		}
+		dn_transcript_update_fields(all_checks.data(), all_checks.size());
+	}
+
+	try {
+		dn_transcript_certify(local_ok, mani);
+	} catch (const std::runtime_error&) {
+		throw std::runtime_error(err_msg);
+	}
+}
+
+template<typename mpc_int>
+void mpc_comm<mpc_int>::verify_batch_shares_malicious(const std::vector<const mpc_int*>& batch_shares,
+	const std::vector<mpc_int>& batch_masks, size_t per_batch_count,
+	const char* err_msg, mpc_manifest<mpc_int>* mani)
+{
+	if (!is_malicious()) return;
+	if (batch_shares.size() != batch_masks.size()) {
+		throw std::invalid_argument("verify_batch_shares_malicious: batch/mask count mismatch");
+	}
+	verify_batch_shares_raw(batch_shares, batch_masks, per_batch_count, 1, err_msg, mani);
+}
+
+template<typename mpc_int>
 void mpc_comm<mpc_int>::share_malicious(int who, mpc_int& val, mpc_manifest<mpc_int>* mani)
 {
 	share_malicious(who, &val, 1, mani);
@@ -197,72 +473,60 @@ void mpc_comm<mpc_int>::share_malicious(int who, mpc_int val[], size_t sz, mpc_m
 {
 	RECORD;
 	if (sz == 0) return;
-	const size_t width = static_cast<size_t>(thres + 1);
-	const size_t chunk = std::max(size_t(1), size_t(1 << 20) / (n * width));
-	if (sz > chunk) {
-		for (size_t pos = 0; pos < sz; pos += chunk)
-			share_malicious(who, mani ? nullptr : val + pos, std::min(chunk, sz - pos), mani);
-		return;
-	}
-	// Each secret is F(0,0) of its own symmetric bivariate polynomial. Party
-	// i learns the row F(i,Y) and its output share F(i,0), for i = rank+1.
-	// Using recipient evaluation points to pack secrets into F(0,Y) reveals them.
+	// Batched Lindell-Nof / GSZ20 degree-t VSS:
+	// Dealer shares `sz` secrets + 1 uniform mask polynomial with plain degree-t
+	// Shamir sharing (O(n*sz) communication), then all parties check a single
+	// multilinear-weighted combination for degree-t codeword consistency.
+	auto& counters = *(mani ? mani : runtime_mani);
+	counters.cnt_round += 1;
 	if (mani) {
-		mani->cnt_round += 2;
-		mani->cnt_comm += static_cast<size_t>(n - 1) * sz * sizeof(mpc_int) * (1 + (who == me ? width : 0));
-		agree_or_throw(true, "malicious share: inconsistent dealer shares", mani);
+		if (me == who) {
+			counters.cnt_comm += static_cast<size_t>(n - 1) * (sz + 1) * sizeof(mpc_int);
+		}
+		std::vector<const mpc_int*> ptrs{nullptr};
+		std::vector<mpc_int> masks{mpc_int(0)};
+		verify_batch_shares_raw(ptrs, masks, sz, 1, "malicious share: inconsistent dealer shares", mani);
 		return;
 	}
-	runtime_mani->cnt_round += 2;
-	std::vector<mpc_int> own(sz * width);
+	mpc_int mask_share(0);
 	if (me == who) {
-		std::vector<mpc_int> matrix(width * width);
-		std::vector<std::vector<mpc_int>> rows(n, std::vector<mpc_int>(own.size()));
-		for (size_t item = 0; item < sz; ++item) {
-			matrix[0] = val[item];
-			for (size_t i = 0; i < width; ++i) {
-				for (size_t j = std::max(i, size_t(1)); j < width; ++j) {
-					const auto coefficient = rand_uniform(mpc_int(), private_rng);
-					matrix[i * width + j] = matrix[j * width + i] = coefficient;
-				}
-			}
-			for (int party = 0; party < n; ++party) {
-				for (size_t j = 0; j < width; ++j) {
-					mpc_int coefficient = 0;
-					for (size_t i = width; i > 0; --i)
-						coefficient = coefficient * mpc_int(party + 1) + matrix[(i - 1) * width + j];
-					rows[party][item * width + j] = coefficient;
-				}
+		std::vector<std::vector<mpc_int>> send_bufs(n);
+		for (int p = 0; p < n; ++p) {
+			if (p != me) send_bufs[p].resize(sz + 1);
+		}
+		std::vector<mpc_int> shares(n);
+		// Index 0: uniform random mask polynomial.
+		const mpc_int mask_secret = rand_uniform(mpc_int(), private_rng);
+		share_secret_fast_t(mask_secret, shares.data());
+		mask_share = shares[me];
+		for (int p = 0; p < n; ++p) {
+			if (p != me) send_bufs[p][0] = shares[p];
+		}
+		// Indices 1..sz: input secrets.
+		for (size_t i = 0; i < sz; ++i) {
+			share_secret_fast_t(val[i], shares.data());
+			val[i] = shares[me];
+			for (int p = 0; p < n; ++p) {
+				if (p != me) send_bufs[p][i + 1] = shares[p];
 			}
 		}
-		for (int party = 0; party < n; ++party)
-			if (party != me) send(party, 0, rows[party].data(), own.size());
-		own.swap(rows[me]);
-	} else recv(who, 0, own.data(), own.size());
-
-	std::vector<mpi::request> requests;
-	std::vector<std::vector<mpc_int>> evaluations(n);
-	for (int peer = 0; peer < n; ++peer) {
-		if (peer == me) continue;
-		evaluations[peer].resize(sz);
-		for (size_t item = 0; item < sz; ++item) {
-			mpc_int point = 0;
-			for (size_t j = width; j > 0; --j)
-				point = point * mpc_int(peer + 1) + own[item * width + j - 1];
-			evaluations[peer][item] = point;
+		std::vector<mpi::request> reqs;
+		reqs.reserve(static_cast<size_t>(n - 1));
+		for (int p = 0; p < n; ++p) {
+			if (p == me) continue;
+			reqs.push_back(world.isend(p, 17, send_bufs[p].data(), sz + 1));
+			counters.cnt_comm += (sz + 1) * sizeof(mpc_int);
 		}
-		isend(requests, peer, 0, evaluations[peer].data(), sz);
+		mpi::wait_all(reqs.begin(), reqs.end());
+	} else {
+		std::vector<mpc_int> incoming(sz + 1);
+		world.recv(who, 17, incoming.data(), sz + 1);
+		mask_share = incoming[0];
+		std::copy_n(incoming.data() + 1, sz, val);
 	}
-	bool ok = true;
-	std::vector<mpc_int> incoming(sz);
-	for (int peer = 0; peer < n; ++peer) {
-		if (peer == me) continue;
-		recv(peer, 0, incoming.data(), sz);
-		if (incoming != evaluations[peer]) ok = false;
-	}
-	mpi::wait_all(requests.begin(), requests.end());
-	agree_or_throw(ok, "malicious share: inconsistent dealer shares");
-	for (size_t i = 0; i < sz; ++i) val[i] = own[i * width];
+	std::vector<const mpc_int*> ptrs{val};
+	std::vector<mpc_int> masks{mask_share};
+	verify_batch_shares_raw(ptrs, masks, sz, 1, "malicious share: inconsistent dealer shares", nullptr);
 }
 
 template<typename mpc_int>
@@ -533,7 +797,7 @@ void mpc_comm<mpc_int>::recon_malicious(mpc_int val[], size_t sz, mpc_manifest<m
 }
 
 template<typename mpc_int>
-void mpc_comm<mpc_int>::open_public_checked(mpc_int* val, size_t sz, int degree,
+void mpc_comm<mpc_int>::open_public_checked_raw(mpc_int* val, size_t sz, int degree,
 	const shamir_secret_share<mpc_int>& sharing, mpc_manifest<mpc_int>* mani)
 {
 	if (!sz) return;
@@ -544,6 +808,15 @@ void mpc_comm<mpc_int>::open_public_checked(mpc_int* val, size_t sz, int degree,
 	for (int rank = 0; rank < n; ++rank) points[rank] = opened.data() + rank * sz;
 	if (!reconstruct_checked(mpc_comm_detail::cyclic_share_ids(0, n, n), points, val, sz, degree, sharing))
 		throw std::runtime_error("malicious public opening: inconsistent shares");
+}
+
+template<typename mpc_int>
+void mpc_comm<mpc_int>::open_public_checked(mpc_int* val, size_t sz, int degree,
+	const shamir_secret_share<mpc_int>& sharing, mpc_manifest<mpc_int>* mani)
+{
+	if (!sz) return;
+	if (!mani) flush_malicious_verifications();
+	open_public_checked_raw(val, sz, degree, sharing, mani);
 }
 
 template<typename mpc_int>
@@ -825,6 +1098,7 @@ std::vector<mpc_int> mpc_comm<mpc_int>::recon_for_each_malicious(int first_recei
 		|| shares.size() % block_size != 0) {
 		throw std::invalid_argument("recon_for_each_malicious: invalid recipient blocks");
 	}
+	flush_malicious_verifications();
 	const int end = first_receiver + static_cast<int>(shares.size() / block_size);
 	std::vector<mpi::request> requests;
 	for (int receiver = first_receiver; receiver < end; ++receiver) {
@@ -983,20 +1257,529 @@ void mpc_comm<mpc_int>::mul(const mpc_int v1[], const mpc_int v2[], mpc_int res[
 }
 
 template<typename mpc_int>
+void mpc_comm<mpc_int>::dn_reduce_raw(mpc_int* val, const mpc_int* rand_dou_pairs, size_t sz,
+	mpc_manifest<mpc_int>* mani)
+{
+	RECORD;
+	if (sz == 0) return;
+	auto& counters = *(mani ? mani : runtime_mani);
+	counters.cnt_round += 2;
+	if (sz < static_cast<size_t>(n)) {
+		if (mani) {
+			if (me != 0 && me <= mul_thres) counters.cnt_comm += sz * sizeof(mpc_int);
+			if (me == 0) counters.cnt_comm += static_cast<size_t>(n - 1) * sz * sizeof(mpc_int);
+			return;
+		}
+		std::vector<mpc_int> opened(sz);
+		if (me == 0) {
+			std::vector<std::vector<mpc_int>> recv_bufs(mul_thres + 1, std::vector<mpc_int>(sz));
+			for (size_t i = 0; i < sz; ++i) {
+				recv_bufs[0][i] = val[i] + rand_dou_pairs[i << 1 | 1];
+			}
+			std::vector<mpi::request> reqs;
+			reqs.reserve(static_cast<size_t>(mul_thres));
+			for (int fr = 1; fr <= mul_thres; ++fr) {
+				reqs.push_back(world.irecv(fr, 17, recv_bufs[fr].data(), sz));
+			}
+			mpi::wait_all(reqs.begin(), reqs.end());
+			const auto share_ids = mpc_comm_detail::cyclic_share_ids(0, mul_thres + 1, n);
+			std::vector<mpc_int*> ptrs(mul_thres + 1);
+			for (int fr = 0; fr <= mul_thres; ++fr) ptrs[fr] = recv_bufs[fr].data();
+			sss2.reconstruct(share_ids, ptrs, opened.data(), static_cast<int>(sz));
+			std::vector<std::vector<mpc_int>> per_peer_out(n);
+			reqs.clear();
+			reqs.reserve(static_cast<size_t>(n - 1));
+			for (int peer = 1; peer < n; ++peer) {
+				per_peer_out[peer] = opened;
+				test_hook_corrupt_dn_king_broadcast(peer, per_peer_out[peer].data(), sz);
+				reqs.push_back(world.isend(peer, 17, per_peer_out[peer].data(), sz));
+				counters.cnt_comm += sz * sizeof(mpc_int);
+			}
+			mpi::wait_all(reqs.begin(), reqs.end());
+		} else {
+			if (me <= mul_thres) {
+				std::vector<mpc_int> masked(sz);
+				for (size_t i = 0; i < sz; ++i) {
+					masked[i] = val[i] + rand_dou_pairs[i << 1 | 1];
+				}
+				world.send(0, 17, masked.data(), sz);
+				counters.cnt_comm += sz * sizeof(mpc_int);
+			}
+			world.recv(0, 17, opened.data(), sz);
+		}
+		dn_transcript_update_fields(opened.data(), sz);
+		for (size_t i = 0; i < sz; ++i) {
+			val[i] = opened[i] - rand_dou_pairs[i << 1];
+		}
+		test_hook_after_dn_reduce(val, sz);
+		return;
+	}
+
+	// Load-balanced DN07 King reduction across all n parties.
+	const size_t seglen = sz / static_cast<size_t>(n);
+	auto slice_begin = [&](int who) -> size_t { return static_cast<size_t>(who) * seglen; };
+	auto slice_end = [&](int who) -> size_t {
+		return (who == n - 1) ? sz : (static_cast<size_t>(who + 1) * seglen);
+	};
+	if (mani) {
+		for (int who = 0; who < n; ++who) {
+			if (who != me && SHOULD_SEND(n, me, who, mul_thres)) {
+				counters.cnt_comm += (slice_end(who) - slice_begin(who)) * sizeof(mpc_int);
+			}
+		}
+		counters.cnt_comm += static_cast<size_t>(n - 1) * (slice_end(me) - slice_begin(me)) * sizeof(mpc_int);
+		return;
+	}
+
+	const size_t my_beg = slice_begin(me);
+	const size_t my_len = slice_end(me) - my_beg;
+	std::vector<std::vector<mpc_int>> recv_slices(mul_thres + 1, std::vector<mpc_int>(my_len));
+	std::vector<std::vector<mpc_int>> send_slices(n);
+	std::vector<mpi::request> reqs;
+	reqs.reserve(static_cast<size_t>(2 * mul_thres));
+
+	// Round 1: parallel gather to all n kings.
+	for (int off = 1; off <= mul_thres; ++off) {
+		const int fr = (me + off) % n;
+		reqs.push_back(world.irecv(fr, 17, recv_slices[off].data(), my_len));
+	}
+	for (size_t i = 0; i < my_len; ++i) {
+		const size_t gi = my_beg + i;
+		recv_slices[0][i] = val[gi] + rand_dou_pairs[gi << 1 | 1];
+	}
+	for (int who = 0; who < n; ++who) {
+		if (who == me || !SHOULD_SEND(n, me, who, mul_thres)) continue;
+		const size_t beg = slice_begin(who);
+		const size_t len = slice_end(who) - beg;
+		send_slices[who].resize(len);
+		for (size_t i = 0; i < len; ++i) {
+			const size_t gi = beg + i;
+			send_slices[who][i] = val[gi] + rand_dou_pairs[gi << 1 | 1];
+		}
+		reqs.push_back(world.isend(who, 17, send_slices[who].data(), len));
+		counters.cnt_comm += len * sizeof(mpc_int);
+	}
+	mpi::wait_all(reqs.begin(), reqs.end());
+
+	std::vector<mpc_int> opened(sz);
+	{
+		const auto share_ids = mpc_comm_detail::cyclic_share_ids(me, mul_thres + 1, n);
+		std::vector<mpc_int*> ptrs(mul_thres + 1);
+		for (int off = 0; off <= mul_thres; ++off) ptrs[off] = recv_slices[off].data();
+		sss2.reconstruct(share_ids, ptrs, opened.data() + my_beg, static_cast<int>(my_len));
+	}
+
+	// Round 2: parallel broadcast of each king's slice to all peers.
+	reqs.clear();
+	reqs.reserve(static_cast<size_t>(2 * (n - 1)));
+	for (int who = 0; who < n; ++who) {
+		if (who == me) continue;
+		const size_t beg = slice_begin(who);
+		const size_t len = slice_end(who) - beg;
+		reqs.push_back(world.irecv(who, 18, opened.data() + beg, len));
+	}
+	std::vector<std::vector<mpc_int>> per_peer_out(n);
+	for (int peer = 0; peer < n; ++peer) {
+		if (peer == me) continue;
+		per_peer_out[peer].assign(opened.data() + my_beg, opened.data() + my_beg + my_len);
+		test_hook_corrupt_dn_king_broadcast(peer, per_peer_out[peer].data(), my_len);
+		reqs.push_back(world.isend(peer, 18, per_peer_out[peer].data(), my_len));
+		counters.cnt_comm += my_len * sizeof(mpc_int);
+	}
+	mpi::wait_all(reqs.begin(), reqs.end());
+
+	dn_transcript_update_fields(opened.data(), sz);
+	for (size_t i = 0; i < sz; ++i) {
+		val[i] = opened[i] - rand_dou_pairs[i << 1];
+	}
+	test_hook_after_dn_reduce(val, sz);
+}
+
+template<typename mpc_int>
+void mpc_comm<mpc_int>::flush_malicious_verifications()
+{
+	if (!is_malicious() || verifying_muls_) return;
+	if (pending_mul_x_.empty()) {
+		if (dn_transcript_dirty_) dn_transcript_certify(true, nullptr);
+		return;
+	}
+
+	struct guard {
+		bool& flag;
+		~guard() { flag = false; }
+	} scope_guard{verifying_muls_};
+	verifying_muls_ = true;
+
+	std::vector<mpc_int> xs, ys, zs;
+	xs.swap(pending_mul_x_);
+	ys.swap(pending_mul_y_);
+	zs.swap(pending_mul_z_);
+	const size_t K = xs.size();
+
+	// Step 0: For K > 1, certify all DN07 King broadcasts BEFORE revealing RLC challenges.
+	// (For K == 1, there are no RLC/folding challenges; certification occurs in Step 3 before rho.)
+	if (K > 1 && dn_transcript_dirty_) {
+		dn_transcript_certify(true, nullptr);
+	}
+
+	// Plan B-way GSZ20/BGIN19 inner-product folding schedule.
+	constexpr size_t FOLD_B = 8;
+	std::vector<size_t> b_steps;
+	for (size_t len = K; len > 1;) {
+		const size_t b = std::min(FOLD_B, len);
+		b_steps.push_back(b);
+		len = (len + b - 1) / b;
+	}
+	const size_t R = b_steps.size();
+	size_t num_ds = 1; // +1 for base-case u * b0
+	for (size_t b : b_steps) num_ds += (2 * b - 2);
+	size_t d_rlc = 0;
+	if (K > 1) {
+		d_rlc = 1;
+		while ((size_t(1) << d_rlc) <= K) ++d_rlc;
+	}
+	const auto all_ids = mpc_comm_detail::cyclic_share_ids(0, n, n);
+	bool local_ok = true;
+
+	// Helper: 1-round all-to-all degree-t opening fed into dn_transcript (certified later).
+	auto open_t_deferred = [&](mpc_int* vals, size_t cnt, bool& ok_flag) {
+		std::vector<mpc_int> all_sh;
+		exchange_all_to_all_fields(vals, cnt, all_sh, nullptr);
+		std::vector<mpc_int*> ptrs(n);
+		for (int rank = 0; rank < n; ++rank) ptrs[rank] = all_sh.data() + static_cast<size_t>(rank) * cnt;
+		if (!reconstruct_checked(all_ids, ptrs, vals, cnt, thres, sss)) ok_flag = false;
+		dn_transcript_update_fields(all_sh.data(), all_sh.size());
+	};
+
+	// Pre-generate internal randomness & double-sharings (+1 mask each) and run ONE
+	// lightweight combined degree-t VSS check (certified in Step 3 before rho/v/T).
+	// Layout of internal_rand: [0..d_rlc-1] RLC theta, [d_rlc..d_rlc+R-1] folding beta_r,
+	// [d_rlc+R] sacrifice rho, [d_rlc+R+1] secret mask u, [num_rand] VSS mask.
+	const size_t num_rand = d_rlc + R + 2;
+	std::vector<mpc_int> internal_rand(num_rand + 1);
+	std::vector<mpc_int> internal_ds(2 * (num_ds + 1));
+	generate_random_shares_dn07(internal_rand.data(), num_rand + 1, /*verify_vss=*/false, nullptr);
+	generate_double_shares_dn07(internal_ds.data(), num_ds + 1, /*verify_vss=*/false, nullptr);
+
+	{
+		const size_t max_vss = std::max(num_rand, num_ds);
+		size_t d_vss = 1;
+		while ((size_t(1) << d_vss) <= max_vss) ++d_vss;
+		std::vector<mpc_int> vss_theta(d_vss);
+		generate_random_shares_dn07(vss_theta.data(), d_vss, /*verify_vss=*/false, nullptr);
+		open_t_deferred(vss_theta.data(), d_vss, local_ok);
+		mpc_int checks[2];
+		checks[0] = combine_multilinear_chunked(vss_theta, internal_rand.data(), num_rand, 1, internal_rand[num_rand]);
+		checks[1] = combine_multilinear_chunked(vss_theta, internal_ds.data(), num_ds, 2, internal_ds[2 * num_ds]);
+		open_t_deferred(checks, 2, local_ok);
+	}
+
+	// Step 1: Compress K triples (xs, ys, zs) into 1 inner product <a, b> = c.
+	mpc_int c(0);
+	if (K == 1) {
+		c = zs[0];
+	} else {
+		std::vector<mpc_int> theta(internal_rand.begin(), internal_rand.begin() + d_rlc);
+		open_t_deferred(theta.data(), d_rlc, local_ok);
+		const size_t lo_bits = std::min<size_t>(theta.size(), 16);
+		const size_t lo_size = size_t(1) << lo_bits;
+		std::vector<mpc_int> w_lo(lo_size);
+		w_lo[0] = mpc_int(1);
+		for (size_t bit = 0; bit < lo_bits; ++bit) {
+			const size_t step = size_t(1) << bit;
+			const mpc_int tb = theta[bit];
+			for (size_t i = 0; i < step; ++i) w_lo[step + i] = w_lo[i] * tb;
+		}
+		size_t hi = 0;
+		for (size_t base = 0; base <= K; base += lo_size, ++hi) {
+			mpc_int w_hi(1);
+			for (size_t tmp = hi, bit = 0; tmp > 0; tmp >>= 1, ++bit) {
+				if (tmp & 1) w_hi *= theta[16 + bit];
+			}
+			const size_t lo_start = (hi == 0) ? 1 : 0;
+			const size_t lo_end = std::min(lo_size, K + 1 - base);
+			mpc_int c_chunk(0);
+			for (size_t lo = lo_start; lo < lo_end; ++lo) {
+				const size_t j = base + lo - 1;
+				const mpc_int w = (hi == 0) ? w_lo[lo] : (w_hi * w_lo[lo]);
+				xs[j] *= w;
+				c_chunk += w_lo[lo] * zs[j];
+			}
+			c += (hi == 0) ? c_chunk : (w_hi * c_chunk);
+		}
+	}
+	std::vector<mpc_int>().swap(zs);
+
+	// Helper: Lagrange basis weights for nodes {0, ..., count-1} evaluated at beta.
+	auto lagrange_0_to_m = [](size_t count, const mpc_int& beta) -> std::vector<mpc_int> {
+		std::vector<mpc_int> w(count, mpc_int(0));
+		for (size_t u = 0; u < count; ++u) {
+			if (beta == mpc_int(static_cast<int>(u))) {
+				w[u] = mpc_int(1);
+				return w;
+			}
+		}
+		std::vector<mpc_int> pref(count, mpc_int(1)), suff(count, mpc_int(1));
+		for (size_t u = 1; u < count; ++u) {
+			pref[u] = pref[u - 1] * (beta - mpc_int(static_cast<int>(u - 1)));
+		}
+		for (size_t u = count - 1; u > 0; --u) {
+			suff[u - 1] = suff[u] * (beta - mpc_int(static_cast<int>(u)));
+		}
+		std::vector<mpc_int> fact(count, mpc_int(1));
+		for (size_t u = 1; u < count; ++u) fact[u] = fact[u - 1] * mpc_int(static_cast<int>(u));
+		for (size_t u = 0; u < count; ++u) {
+			mpc_int den = fact[u] * fact[count - 1 - u];
+			if (((count - 1 - u) & 1) != 0) den = mpc_int(0) - den;
+			w[u] = (pref[u] * suff[u]) / den;
+		}
+		return w;
+	};
+
+	// Helper: Newton backward-difference extrapolation from f(0..b-1) to f(b..2b-2) using 0 muls.
+	auto extrapolate_newton = [](const mpc_int* vals, size_t b, mpc_int* out) {
+		mpc_int col[FOLD_B];
+		mpc_int edge[FOLD_B];
+		for (size_t i = 0; i < b; ++i) col[i] = vals[i];
+		edge[0] = col[b - 1];
+		for (size_t k = 1; k < b; ++k) {
+			for (size_t i = b - 1; i >= k; --i) col[i] = col[i] - col[i - 1];
+			edge[k] = col[b - 1];
+		}
+		for (size_t q = 0; q < b - 1; ++q) {
+			for (size_t k = b - 1; k > 0; --k) edge[k - 1] += edge[k];
+			out[q] = edge[0];
+		}
+	};
+
+	// Step 2: B-way recursive inner-product folding down to length 1.
+	const size_t field_width = (mpc_int::bit_length() + 7) / 8;
+	size_t ds_cursor = 0;
+	size_t cur_len = K;
+
+	for (size_t r = 0; r < R; ++r) {
+		const size_t b = b_steps[r];
+		const size_t m = (cur_len + b - 1) / b;
+		const size_t num_pts = 2 * b - 2;
+		std::vector<mpc_int> h_raw(num_pts, mpc_int(0));
+
+		// Dot products h(0..b-2) directly from the first b-1 slices.
+		for (size_t u = 0; u < b - 1; ++u) {
+			const size_t off = u * m;
+			const size_t lim = (off < cur_len) ? std::min(m, cur_len - off) : 0;
+			mpc_int acc(0);
+			for (size_t i = 0; i < lim; ++i) acc += xs[off + i] * ys[off + i];
+			h_raw[u] = acc;
+		}
+		// Dot products h(b..2b-2) via multiplication-free Newton extrapolation.
+		mpc_int a_vals[FOLD_B], b_vals[FOLD_B], a_ext[FOLD_B], b_ext[FOLD_B];
+		for (size_t i = 0; i < m; ++i) {
+			for (size_t u = 0; u < b; ++u) {
+				const size_t idx = u * m + i;
+				a_vals[u] = (idx < cur_len) ? xs[idx] : mpc_int(0);
+				b_vals[u] = (idx < cur_len) ? ys[idx] : mpc_int(0);
+			}
+			extrapolate_newton(a_vals, b, a_ext);
+			extrapolate_newton(b_vals, b, b_ext);
+			for (size_t q = 0; q < b - 1; ++q) {
+				h_raw[b - 1 + q] += a_ext[q] * b_ext[q];
+			}
+		}
+
+		// Mask with internal double-sharings and exchange all-to-all (1 round).
+		std::vector<mpc_int> masked(num_pts);
+		for (size_t q = 0; q < num_pts; ++q) {
+			masked[q] = h_raw[q] + internal_ds[(ds_cursor + q) << 1 | 1];
+		}
+		std::vector<mpc_int> all_masked;
+		exchange_all_to_all_fields(masked.data(), num_pts, all_masked, nullptr);
+
+		std::vector<mpc_int*> pts(n);
+		for (int rank = 0; rank < n; ++rank) pts[rank] = all_masked.data() + static_cast<size_t>(rank) * num_pts;
+		std::vector<mpc_int> opened_h(num_pts);
+		if (!reconstruct_checked(all_ids, pts, opened_h.data(), num_pts, mul_thres, sss2)) {
+			local_ok = false;
+		}
+
+		// Hash received matrix for anti-equivocation echo in Round 2.
+		std::vector<unsigned char> mat_bytes(all_masked.size() * field_width);
+		for (size_t i = 0; i < all_masked.size(); ++i) {
+			auto v = all_masked[i].val;
+			for (size_t j = field_width; j > 0; --j) {
+				mat_bytes[i * field_width + j - 1] = static_cast<unsigned char>(v & 255);
+				v >>= 8;
+			}
+		}
+		std::array<unsigned char, SHA256_DIGEST_LENGTH> step_hash{};
+		if (!SHA256(mat_bytes.data(), mat_bytes.size(), step_hash.data())) {
+			throw std::runtime_error("SHA-256 failed in folding step");
+		}
+		dn_transcript_update_bytes(step_hash.data(), step_hash.size());
+
+		// Reconstruct degree-t shares of h(0..2b-2) enforcing sum_{u=0}^{b-1} h(u) == c.
+		std::vector<mpc_int> h_t(2 * b - 1);
+		mpc_int sum_first(0);
+		for (size_t u = 0; u < b - 1; ++u) {
+			h_t[u] = opened_h[u] - internal_ds[(ds_cursor + u) << 1];
+			sum_first += h_t[u];
+		}
+		h_t[b - 1] = c - sum_first;
+		for (size_t q = 0; q < b - 1; ++q) {
+			h_t[b + q] = opened_h[b - 1 + q] - internal_ds[(ds_cursor + b - 1 + q) << 1];
+		}
+		ds_cursor += num_pts;
+
+		// Round 2: All-to-all open of chal_r + echo of step_hash (1 round).
+		const size_t pkt_len = field_width + SHA256_DIGEST_LENGTH;
+		std::vector<unsigned char> my_pkt(pkt_len);
+		{
+			auto v = internal_rand[d_rlc + r].val;
+			for (size_t j = field_width; j > 0; --j) {
+				my_pkt[j - 1] = static_cast<unsigned char>(v & 255);
+				v >>= 8;
+			}
+			std::copy(step_hash.begin(), step_hash.end(), my_pkt.data() + field_width);
+		}
+		std::vector<unsigned char> all_pkts(static_cast<size_t>(n) * pkt_len);
+		std::copy(my_pkt.begin(), my_pkt.end(), all_pkts.data() + static_cast<size_t>(me) * pkt_len);
+		{
+			std::vector<mpi::request> reqs;
+			reqs.reserve(2 * static_cast<size_t>(n - 1));
+			for (int peer = 0; peer < n; ++peer) {
+				if (peer == me) continue;
+				reqs.push_back(world.irecv(peer, 19, all_pkts.data() + static_cast<size_t>(peer) * pkt_len, pkt_len));
+			}
+			for (int peer = 0; peer < n; ++peer) {
+				if (peer == me) continue;
+				reqs.push_back(world.isend(peer, 19, my_pkt.data(), pkt_len));
+				runtime_mani->cnt_comm += pkt_len;
+			}
+			mpi::wait_all(reqs.begin(), reqs.end());
+			runtime_mani->cnt_round += 1;
+		}
+		std::vector<mpc_int> chal_shares(n);
+		std::vector<mpc_int*> chal_ptrs(n);
+		for (int rank = 0; rank < n; ++rank) {
+			const unsigned char* p = all_pkts.data() + static_cast<size_t>(rank) * pkt_len;
+			typename mpc_int::basic_int v = 0;
+			for (size_t j = 0; j < field_width; ++j) v = (v << 8) + p[j];
+			if (v >= mpc_int::modulo()) {
+				local_ok = false;
+				chal_shares[rank] = mpc_int(0);
+			} else {
+				chal_shares[rank] = mpc_int(v);
+			}
+			chal_ptrs[rank] = &chal_shares[rank];
+			if (!std::equal(step_hash.begin(), step_hash.end(), p + field_width)) {
+				local_ok = false;
+			}
+		}
+		mpc_int beta(0);
+		if (!reconstruct_checked(all_ids, chal_ptrs, &beta, 1, thres, sss)) {
+			local_ok = false;
+		}
+
+		// Fold vectors xs, ys to length m and update c = h(beta).
+		const auto l_fg = lagrange_0_to_m(b, beta);
+		const auto l_h = lagrange_0_to_m(2 * b - 1, beta);
+		std::vector<mpc_int> xs_next(m, mpc_int(0)), ys_next(m, mpc_int(0));
+		for (size_t u = 0; u < b; ++u) {
+			const size_t off = u * m;
+			if (off >= cur_len) break;
+			const size_t lim = std::min(m, cur_len - off);
+			const mpc_int lu = l_fg[u];
+			for (size_t i = 0; i < lim; ++i) {
+				xs_next[i] += lu * xs[off + i];
+				ys_next[i] += lu * ys[off + i];
+			}
+		}
+		mpc_int c_next(0);
+		for (size_t u = 0; u < 2 * b - 1; ++u) c_next += l_h[u] * h_t[u];
+		xs.swap(xs_next);
+		ys.swap(ys_next);
+		c = c_next;
+		cur_len = m;
+	}
+
+	// Step 3: Base case (cur_len == 1) — LN17 single-triple sacrifice for a0 * b0 == c.
+	const mpc_int a0 = xs[0];
+	const mpc_int b0 = ys[0];
+	const mpc_int u_share = internal_rand[d_rlc + R + 1];
+	mpc_int rho_share = internal_rand[d_rlc + R];
+	const mpc_int ds_t = internal_ds[ds_cursor << 1];
+	const mpc_int ds_2t = internal_ds[ds_cursor << 1 | 1];
+
+	mpc_int w_masked = u_share * b0 + ds_2t;
+	std::vector<mpc_int> all_w;
+	exchange_all_to_all_fields(&w_masked, 1, all_w, nullptr);
+	std::vector<mpc_int*> w_ptrs(n);
+	for (int rank = 0; rank < n; ++rank) w_ptrs[rank] = &all_w[rank];
+	mpc_int e_w(0);
+	if (!reconstruct_checked(all_ids, w_ptrs, &e_w, 1, mul_thres, sss2)) {
+		local_ok = false;
+	}
+	dn_transcript_update_fields(all_w.data(), all_w.size());
+	const mpc_int w_share = e_w - ds_t;
+
+	// Certify all folding transcripts, w_masked, and local_ok BEFORE opening rho/v/T.
+	dn_transcript_certify(local_ok, nullptr);
+
+	bool post_ok = true;
+	open_t_deferred(&rho_share, 1, post_ok);
+	const mpc_int rho = rho_share;
+
+	mpc_int v_share = rho * a0 + u_share;
+	open_t_deferred(&v_share, 1, post_ok);
+	const mpc_int v = v_share;
+
+	mpc_int T_share = v * b0 - rho * c - w_share;
+	open_t_deferred(&T_share, 1, post_ok);
+	if (T_share.nonzero()) post_ok = false;
+
+	try {
+		dn_transcript_certify(post_ok, nullptr);
+	} catch (const std::runtime_error&) {
+		throw std::runtime_error("malicious multiplication verification failed");
+	}
+}
+
+template<typename mpc_int>
 mpc_int mpc_comm<mpc_int>::mul_malicious(const mpc_int& v1, const mpc_int& v2, mpc_manifest<mpc_int>* mani)
 {
-	mpc_int ret = v1 * v2;
-	reduce_malicious(&ret, 1, mani);
-	return ret;
+	mpc_int res = 0;
+	mul_malicious(&v1, &v2, &res, 1, mani);
+	return res;
 }
 
 template<typename mpc_int>
 void mpc_comm<mpc_int>::mul_malicious(const mpc_int v1[], const mpc_int v2[], mpc_int res[], size_t sz, mpc_manifest<mpc_int>* mani)
 {
-	for (size_t i(0); i != sz && !mani; ++i) {
+	RECORD;
+	if (sz == 0) return;
+	std::vector<mpc_int> tmp_dou(mani ? 0 : 2 * sz);
+	fetch_rand_double(sz, tmp_dou.data(), mani);
+	if (mani) {
+		dn_reduce_raw(nullptr, nullptr, sz, mani);
+		return;
+	}
+	// Save inputs BEFORE overwriting res (safe when res aliases v1 or v2).
+	const size_t prev_sz = pending_mul_x_.size();
+	pending_mul_x_.resize(prev_sz + sz);
+	pending_mul_y_.resize(prev_sz + sz);
+	std::copy_n(v1, sz, pending_mul_x_.data() + prev_sz);
+	std::copy_n(v2, sz, pending_mul_y_.data() + prev_sz);
+	for (size_t i = 0; i < sz; ++i) {
 		res[i] = v1[i] * v2[i];
 	}
-	reduce_malicious(res, sz, mani);
+	dn_reduce_raw(res, tmp_dou.data(), sz, nullptr);
+	pending_mul_z_.resize(prev_sz + sz);
+	std::copy_n(res, sz, pending_mul_z_.data() + prev_sz);
+
+	// Cap verification queue memory (~768 MiB max) on huge benchmarks.
+	constexpr size_t AUTO_FLUSH_LIMIT = (sizeof(mpc_int) <= 8) ? 32000000ULL : 16000000ULL;
+	if (pending_mul_x_.size() >= AUTO_FLUSH_LIMIT) {
+		flush_malicious_verifications();
+	}
 }
 
 template<typename mpc_int>
@@ -1131,31 +1914,199 @@ void mpc_comm<mpc_int>::expand_buffer(size_t sz, mpc_manifest<mpc_int>* mani) {
 }
 
 template<typename mpc_int>
-void mpc_comm<mpc_int>::joint_random_shares(mpc_int* out, size_t count, mpc_manifest<mpc_int>* mani) {
-	if (!mani) std::fill_n(out, count, mpc_int(0));
-	auto& metrics = mani ? *mani : *runtime_mani;
-	auto saved = metrics;
-	mpc_manifest<mpc_int> parallel(security_);
-	for (int dealer = 0; dealer < n; ++dealer) {
-		metrics = mpc_manifest<mpc_int>(security_);
-		std::vector<mpc_int> contribution(mani ? 0 : count);
-		if (!mani && dealer == me)
-			for (auto& v : contribution) v = rand_uniform(mpc_int(), private_rng);
-		share_malicious(dealer, contribution.data(), count, mani);
-		if (!mani) for (size_t j = 0; j < count; ++j) out[j] += contribution[j];
-		parallel.parallel(metrics);
+void mpc_comm<mpc_int>::generate_random_shares_dn07(mpc_int* out, size_t count, bool verify_vss,
+	mpc_manifest<mpc_int>* mani)
+{
+	RECORD;
+	if (count == 0) return;
+	const size_t g = static_cast<size_t>(dn_extract_g_);
+	const size_t total_needed = count + (verify_vss ? 1 : 0);
+	const size_t num_batches = (total_needed + g - 1) / g;
+	auto& counters = *(mani ? mani : runtime_mani);
+	counters.cnt_round += 1;
+	if (mani) {
+		counters.cnt_comm += static_cast<size_t>(n - 1) * num_batches * sizeof(mpc_int);
+		if (verify_vss) {
+			std::vector<const mpc_int*> ptrs{nullptr};
+			std::vector<mpc_int> masks{mpc_int(0)};
+			verify_batch_shares_raw(ptrs, masks, count, 1,
+				"malicious random sharing: inconsistent dealer shares", mani);
+		}
+		return;
 	}
-	metrics = saved;
-	metrics.sum_up(parallel);
+
+	constexpr size_t CHUNK_BATCHES = 65536;
+	mpc_int mask_share(0);
+	std::vector<mpc_int> shares(n);
+	for (size_t batch_base = 0; batch_base < num_batches; batch_base += CHUNK_BATCHES) {
+		const size_t cb = std::min(CHUNK_BATCHES, num_batches - batch_base);
+		std::vector<std::vector<mpc_int>> send_bufs(n);
+		std::vector<std::vector<mpc_int>> recv_bufs(n, std::vector<mpc_int>(cb));
+		for (int p = 0; p < n; ++p) {
+			if (p != me) send_bufs[p].resize(cb);
+		}
+		std::vector<mpi::request> reqs;
+		reqs.reserve(2 * static_cast<size_t>(n - 1));
+		for (int peer = 0; peer < n; ++peer) {
+			if (peer == me) continue;
+			reqs.push_back(world.irecv(peer, 17, recv_bufs[peer].data(), cb));
+		}
+		for (size_t b = 0; b < cb; ++b) {
+			const mpc_int secret = rand_uniform(mpc_int(), private_rng);
+			share_secret_fast_t(secret, shares.data());
+			recv_bufs[me][b] = shares[me];
+			for (int p = 0; p < n; ++p) {
+				if (p != me) send_bufs[p][b] = shares[p];
+			}
+		}
+		for (int peer = 0; peer < n; ++peer) {
+			if (peer == me) continue;
+			reqs.push_back(world.isend(peer, 17, send_bufs[peer].data(), cb));
+			counters.cnt_comm += cb * sizeof(mpc_int);
+		}
+		mpi::wait_all(reqs.begin(), reqs.end());
+
+		for (size_t b = 0; b < cb; ++b) {
+			const size_t base_idx = (batch_base + b) * g;
+			for (size_t r = 0; r < g; ++r) {
+				const size_t idx = base_idx + r;
+				if (idx >= total_needed) break;
+				const auto& vrow = vandermonde_[r];
+				mpc_int acc(0);
+				for (int d = 0; d < n; ++d) {
+					acc += vrow[d] * recv_bufs[d][b];
+				}
+				if (idx < count) out[idx] = acc;
+				else mask_share = acc;
+			}
+		}
+	}
+
+	if (verify_vss) {
+		std::vector<const mpc_int*> ptrs{out};
+		std::vector<mpc_int> masks{mask_share};
+		verify_batch_shares_raw(ptrs, masks, count, 1,
+			"malicious random sharing: inconsistent dealer shares", nullptr);
+	}
+}
+
+template<typename mpc_int>
+void mpc_comm<mpc_int>::generate_double_shares_dn07(mpc_int* out_pairs, size_t count, bool verify_vss,
+	mpc_manifest<mpc_int>* mani)
+{
+	RECORD;
+	if (count == 0) return;
+	const size_t g = static_cast<size_t>(dn_extract_g_);
+	const size_t total_needed = count + (verify_vss ? 1 : 0);
+	const size_t num_batches = (total_needed + g - 1) / g;
+	auto& counters = *(mani ? mani : runtime_mani);
+	counters.cnt_round += 1;
+	if (mani) {
+		counters.cnt_comm += static_cast<size_t>(n - 1) * (2 * num_batches) * sizeof(mpc_int);
+		if (verify_vss) {
+			std::vector<const mpc_int*> ptrs{nullptr};
+			std::vector<mpc_int> masks{mpc_int(0)};
+			verify_batch_shares_raw(ptrs, masks, count, 2,
+				"malicious double sharing: inconsistent degree-t dealer shares", mani);
+		}
+		return;
+	}
+
+	constexpr size_t CHUNK_BATCHES = 32768;
+	mpc_int mask_t(0);
+	std::vector<mpc_int> shares_t(n), shares_2t(n);
+	for (size_t batch_base = 0; batch_base < num_batches; batch_base += CHUNK_BATCHES) {
+		const size_t cb = std::min(CHUNK_BATCHES, num_batches - batch_base);
+		const size_t elems = 2 * cb;
+		std::vector<std::vector<mpc_int>> send_bufs(n);
+		std::vector<std::vector<mpc_int>> recv_bufs(n, std::vector<mpc_int>(elems));
+		for (int p = 0; p < n; ++p) {
+			if (p != me) send_bufs[p].resize(elems);
+		}
+		std::vector<mpi::request> reqs;
+		reqs.reserve(2 * static_cast<size_t>(n - 1));
+		for (int peer = 0; peer < n; ++peer) {
+			if (peer == me) continue;
+			reqs.push_back(world.irecv(peer, 17, recv_bufs[peer].data(), elems));
+		}
+		for (size_t b = 0; b < cb; ++b) {
+			const mpc_int secret = rand_uniform(mpc_int(), private_rng);
+			share_secret_fast_t(secret, shares_t.data());
+			share_secret_fast_2t(secret, shares_2t.data());
+			recv_bufs[me][2 * b] = shares_t[me];
+			recv_bufs[me][2 * b + 1] = shares_2t[me];
+			for (int p = 0; p < n; ++p) {
+				if (p != me) {
+					send_bufs[p][2 * b] = shares_t[p];
+					send_bufs[p][2 * b + 1] = shares_2t[p];
+				}
+			}
+		}
+		for (int peer = 0; peer < n; ++peer) {
+			if (peer == me) continue;
+			reqs.push_back(world.isend(peer, 17, send_bufs[peer].data(), elems));
+			counters.cnt_comm += elems * sizeof(mpc_int);
+		}
+		mpi::wait_all(reqs.begin(), reqs.end());
+
+		for (size_t b = 0; b < cb; ++b) {
+			const size_t base_idx = (batch_base + b) * g;
+			for (size_t r = 0; r < g; ++r) {
+				const size_t idx = base_idx + r;
+				if (idx >= total_needed) break;
+				const auto& vrow = vandermonde_[r];
+				mpc_int acc_t(0), acc_2t(0);
+				for (int d = 0; d < n; ++d) {
+					acc_t += vrow[d] * recv_bufs[d][2 * b];
+					acc_2t += vrow[d] * recv_bufs[d][2 * b + 1];
+				}
+				if (idx < count) {
+					out_pairs[2 * idx] = acc_t;
+					out_pairs[2 * idx + 1] = acc_2t;
+				} else {
+					mask_t = acc_t;
+				}
+			}
+		}
+	}
+
+	if (verify_vss) {
+		// Verify degree-t codeword consistency on all [r]_t shares. Any error in
+		// [r]_{2t} or secret mismatch reduces to an additive error caught by
+		// flush_malicious_verifications() (GSZ20/BGIN19).
+		std::vector<const mpc_int*> ptrs{out_pairs};
+		std::vector<mpc_int> masks{mask_t};
+		verify_batch_shares_raw(ptrs, masks, count, 2,
+			"malicious double sharing: inconsistent degree-t dealer shares", nullptr);
+	}
+}
+
+template<typename mpc_int>
+void mpc_comm<mpc_int>::joint_random_shares(mpc_int* out, size_t count, mpc_manifest<mpc_int>* mani) {
+	generate_random_shares_dn07(out, count, /*verify_vss=*/true, mani);
+}
+
+template<typename mpc_int>
+std::vector<mpc_int> mpc_comm<mpc_int>::public_challenges_raw(size_t count, mpc_manifest<mpc_int>* mani) {
+	if (!is_malicious()) throw std::logic_error("public_challenges requires malicious MPC");
+	if (count == 0) return {};
+	std::vector<mpc_int> values(mani ? 0 : count, mpc_int(0));
+	generate_random_shares_dn07(mani ? nullptr : values.data(), count, /*verify_vss=*/false, mani);
+	open_public_checked_raw(mani ? nullptr : values.data(), count, thres, sss, mani);
+	return values;
+}
+
+template<typename mpc_int>
+std::vector<mpc_int> mpc_comm<mpc_int>::public_challenges(size_t count, mpc_manifest<mpc_int>* mani) {
+	if (!is_malicious()) throw std::logic_error("public_challenges requires malicious MPC");
+	if (!mani) flush_malicious_verifications();
+	return public_challenges_raw(count, mani);
 }
 
 template<typename mpc_int>
 mpc_int mpc_comm<mpc_int>::public_challenge(mpc_manifest<mpc_int>* mani) {
-	if (!is_malicious()) throw std::logic_error("public_challenge requires malicious MPC");
-	mpc_int value = 0;
-	joint_random_shares(&value, 1, mani);
-	recon(value, mani);
-	return value;
+	auto values = public_challenges(1, mani);
+	return mani ? mpc_int(0) : values[0];
 }
 
 template<typename mpc_int>
@@ -1164,9 +2115,13 @@ void mpc_comm<mpc_int>::prepare_rand(size_t sz, mpc_manifest<mpc_int>* mani) {
 	if (sz == 0) return;
 	if (is_malicious()) {
 		(mani ? mani : runtime_mani)->cnt_rand += sz;
-		std::vector<mpc_int> fresh(mani ? 0 : sz);
-		joint_random_shares(fresh.data(), sz, mani);
-		if (!mani) rand.insert(rand.end(), fresh.begin(), fresh.end());
+		if (mani) {
+			generate_random_shares_dn07(nullptr, sz, /*verify_vss=*/true, mani);
+			return;
+		}
+		const size_t start = rand.size();
+		rand.resize(start + sz);
+		generate_random_shares_dn07(rand.data() + start, sz, /*verify_vss=*/true, nullptr);
 		return;
 	}
 	size_t seglen(sz / n);
@@ -1274,17 +2229,13 @@ void mpc_comm<mpc_int>::prepare_rand_double(size_t sz, mpc_manifest<mpc_int>* ma
 	if (sz == 0) return;
 	if (is_malicious()) {
 		(mani ? mani : runtime_mani)->cnt_rand_double += sz;
-		const size_t width = static_cast<size_t>(thres + 1);
-		std::vector<mpc_int> masks(mani ? 0 : width * sz);
-		joint_random_shares(masks.data(), width * sz, mani);
-		if (mani) return;
+		if (mani) {
+			generate_double_shares_dn07(nullptr, sz, /*verify_vss=*/true, mani);
+			return;
+		}
 		const size_t start = rand_double.size();
 		rand_double.resize(start + 2 * sz);
-		for (size_t i = 0; i < sz; ++i) {
-			const auto* item = masks.data() + i * width;
-			rand_double[start + 2 * i] = item[0];
-			rand_double[start + 2 * i + 1] = item[0] + degree_two_t_zero(item + 1);
-		}
+		generate_double_shares_dn07(rand_double.data() + start, sz, /*verify_vss=*/true, nullptr);
 		return;
 	}
 	expand_buffer(2 * sz, mani);
@@ -1401,14 +2352,25 @@ void mpc_comm<mpc_int>::prepare_rand_bit(size_t sz, mpc_manifest<mpc_int>* mani)
 	if (sz == 0) return;
 	if (is_malicious()) {
 		(mani ? mani : runtime_mani)->cnt_rand_bit += sz;
-		std::vector<mpc_int> r(mani ? 0 : sz), squares(mani ? 0 : sz), masks(mani ? 0 : thres * sz);
+		std::vector<mpc_int> r(mani ? 0 : sz), squares(mani ? 0 : sz);
 		fetch_rand(sz, r.data(), mani);
-		joint_random_shares(masks.data(), thres * sz, mani);
-		if (!mani) for (size_t i = 0; i < sz; ++i) {
-			squares[i] = r[i] * r[i] + degree_two_t_zero(masks.data() + i * thres);
+		std::vector<mpc_int> ds_pairs(mani ? 0 : 2 * sz);
+		generate_double_shares_dn07(ds_pairs.data(), sz, /*verify_vss=*/true, mani);
+		if (mani) {
+			dn_reduce_raw(nullptr, nullptr, sz, mani);
+			open_public_checked_raw(nullptr, sz, thres, sss, mani);
+			return;
 		}
-		recon2(squares.data(), sz, mani);
-		if (mani) return;
+		const size_t prev_sz = pending_mul_x_.size();
+		pending_mul_x_.resize(prev_sz + sz);
+		pending_mul_y_.resize(prev_sz + sz);
+		std::copy_n(r.data(), sz, pending_mul_x_.data() + prev_sz);
+		std::copy_n(r.data(), sz, pending_mul_y_.data() + prev_sz);
+		for (size_t i = 0; i < sz; ++i) squares[i] = r[i] * r[i];
+		dn_reduce_raw(squares.data(), ds_pairs.data(), sz, nullptr);
+		pending_mul_z_.resize(prev_sz + sz);
+		std::copy_n(squares.data(), sz, pending_mul_z_.data() + prev_sz);
+		recon_malicious(squares.data(), sz, nullptr);
 		const mpc_int inv_two = mpc_int(2).inverse();
 		size_t missing = 0;
 		for (size_t i = 0; i < sz; ++i) {
@@ -1671,6 +2633,10 @@ inline void mpc_comm<mpc_int>::clear_resource() {
 	rand.clear();
 	rand_bit.clear();
 	rand_double.clear();
+	pending_mul_x_.clear();
+	pending_mul_y_.clear();
+	pending_mul_z_.clear();
+	dn_transcript_reset();
 	clear_perm_mat_resources<mpc_int>(this);
 	clear_keller_shuffle_resources<mpc_int>(this);
 	clear_keller_based_shuffle_resources<mpc_int>(this);
@@ -1705,7 +2671,8 @@ inline vectors<mpc_int> mpc_comm<mpc_int>::demux(vectors<mpc_int> bits, mpc_mani
 
 		// tensor product
 		vectors<mpc_int> res(num, left_res.len * right_res.len);
-		reduce(res.data(), res.num * res.len, mani);
+		if (is_malicious()) mul(nullptr, nullptr, nullptr, res.num * res.len, mani);
+		else reduce(res.data(), res.num * res.len, mani);
 		return res;
 	}
 	if (len == 1) {
@@ -1735,14 +2702,29 @@ inline vectors<mpc_int> mpc_comm<mpc_int>::demux(vectors<mpc_int> bits, mpc_mani
 
 	// tensor product
 	vectors<mpc_int> res(num, left_res.len * right_res.len);
-	for (size_t i(0); i != num; ++i) {
-		for (int j(0); j != left_res.len; ++j) {
-			for (int k(0); k != right_res.len; ++k) {
-				res[i][k * left_res.len + j] = left_res[i][j] * right_res[i][k];
+	if (is_malicious()) {
+		const size_t total = res.num * res.len;
+		std::vector<mpc_int> lhs(total), rhs(total);
+		for (size_t i(0); i != num; ++i) {
+			for (int j(0); j != left_res.len; ++j) {
+				for (int k(0); k != right_res.len; ++k) {
+					const size_t pos = i * res.len + static_cast<size_t>(k) * left_res.len + j;
+					lhs[pos] = left_res[i][j];
+					rhs[pos] = right_res[i][k];
+				}
 			}
 		}
+		mul(lhs.data(), rhs.data(), res.data(), total);
+	} else {
+		for (size_t i(0); i != num; ++i) {
+			for (int j(0); j != left_res.len; ++j) {
+				for (int k(0); k != right_res.len; ++k) {
+					res[i][k * left_res.len + j] = left_res[i][j] * right_res[i][k];
+				}
+			}
+		}
+		reduce(res.data(), res.num * res.len);
 	}
-	reduce(res.data(), res.num * res.len);
 	return res;
 }
 
@@ -1762,13 +2744,20 @@ void mpc_comm<mpc_int>::prepare(mpc_manifest<mpc_int> realmani, bool output, boo
 	DECLARE_MANIFEST(mpc_int);
 	clock_t t = clock();
 	DO_PARALLEL_MANI(*this);
-	while (realmani.cnt_rand >= 1000000) {
-		prepare_rand(1000000);
-		realmani.cnt_rand -= 1000000;
+	if (is_malicious()) {
+		// DN07 generators chunk internal MPI buffers automatically, so invoke once
+		// to run a single batched VSS check over the entire pool.
+		prepare_rand(realmani.cnt_rand);
+		STAGE_PARALLEL_MANI(*this);
+	} else {
+		while (realmani.cnt_rand >= 1000000) {
+			prepare_rand(1000000);
+			realmani.cnt_rand -= 1000000;
+			STAGE_PARALLEL_MANI(*this);
+		}
+		prepare_rand(realmani.cnt_rand);
 		STAGE_PARALLEL_MANI(*this);
 	}
-	prepare_rand(realmani.cnt_rand);
-	STAGE_PARALLEL_MANI(*this);
 
 	if (output) {
 		std::cout << "\t done in " << clock() - t << "." << std::endl;
@@ -1781,12 +2770,16 @@ void mpc_comm<mpc_int>::prepare(mpc_manifest<mpc_int> realmani, bool output, boo
 		if (realmani.cnt_rand_double <= rand_double.size() / iterator_double<mpc_int>().size()) realmani.cnt_rand_double = 0;
 		else realmani.cnt_rand_double -= rand_double.size() / iterator_double<mpc_int>().size();
 	}
-	while (realmani.cnt_rand_double >= 500000) {
-		prepare_rand_double(500000);
-		realmani.cnt_rand_double -= 500000;
-		STAGE_PARALLEL_MANI(*this);
+	if (is_malicious()) {
+		prepare_rand_double(realmani.cnt_rand_double);
+	} else {
+		while (realmani.cnt_rand_double >= 500000) {
+			prepare_rand_double(500000);
+			realmani.cnt_rand_double -= 500000;
+			STAGE_PARALLEL_MANI(*this);
+		}
+		prepare_rand_double(realmani.cnt_rand_double);
 	}
-	prepare_rand_double(realmani.cnt_rand_double);
 	if (output) {
 		std::cout << "\t done in " << clock() - t << "." << std::endl;
 		std::cout << "Preparing rand_bit..." << std::flush;

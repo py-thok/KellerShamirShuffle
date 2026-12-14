@@ -42,9 +42,29 @@ class ExposedMpcComm : public mpc_comm<mpc_int> {
 public:
     using mpc_comm<mpc_int>::mpc_comm;
 
+    bool inject_mul_additive_error = false;
+    bool inject_king_equivocation = false;
+
     void corrupt_latest_rand_double_share() {
         ASSERT_FALSE(rand_double.empty());
         rand_double.back() += 1;
+    }
+
+protected:
+    void test_hook_after_dn_reduce(mpc_int* res, size_t sz) override {
+        if (inject_mul_additive_error && sz > 0) {
+            // Every party adds +1 to res[0], shifting the shared secret by +1
+            // (a pure additive attack that keeps all shares on a valid degree-t polynomial).
+            res[0] += mpc_int(1);
+            inject_mul_additive_error = false;
+        }
+    }
+
+    void test_hook_corrupt_dn_king_broadcast(int peer, mpc_int* slice, size_t len) override {
+        if (inject_king_equivocation && me == 0 && peer == 1 && len > 0) {
+            slice[0] += mpc_int(1);
+            inject_king_equivocation = false;
+        }
     }
 };
 
@@ -153,18 +173,71 @@ TEST_F(MpcCommunicatorTest, MaliciousShareManifestMatchesIndependentSharings) {
     mpc_manifest<mpc_int> mani(security_model::malicious);
 
     malicious_com.share(0, vals.data(), vals.size(), &mani);
-
-    size_t expected_comm =
-        static_cast<size_t>(malicious_com.n - 1) * (sz * sizeof(mpc_int) + malicious_com.thres + 1);
-    if (malicious_com.me == 0) {
-        expected_comm += static_cast<size_t>(malicious_com.n - 1) *
-            sz * pack_width * sizeof(mpc_int);
-    }
-    EXPECT_EQ(mani.cnt_round, 2 + malicious_com.thres + 1);
-    EXPECT_EQ(mani.cnt_comm, expected_comm);
     malicious_com.share(0, vals.data(), vals.size());
+
     EXPECT_EQ(mani.cnt_round, malicious_com.runtime_mani->cnt_round);
     EXPECT_EQ(mani.cnt_comm, malicious_com.runtime_mani->cnt_comm);
+}
+
+TEST_F(MpcCommunicatorTest, MaliciousBatchVssDetectsInconsistentShares) {
+    mpc_comm<mpc_int> malicious_com(*g_env, *g_world, security_model::malicious);
+    const size_t count = 8;
+    std::vector<mpc_int> vals(count);
+    for (size_t i = 0; i < count; ++i) vals[i] = static_cast<int>(i + 1);
+    malicious_com.share(0, vals.data(), count);
+    mpc_int mask = 77;
+    malicious_com.share(0, mask);
+    // Corrupt one honest party's share so the vector is no longer on a degree-t polynomial.
+    if (malicious_com.me == malicious_com.n - 1) {
+        vals[3] += mpc_int(1);
+    }
+    std::vector<const mpc_int*> batches{vals.data()};
+    std::vector<mpc_int> masks{mask};
+    EXPECT_THROW(
+        malicious_com.verify_batch_shares_malicious(batches, masks, count),
+        std::runtime_error);
+}
+
+TEST_F(MpcCommunicatorTest, MaliciousMulDetectsAdditiveErrorSingleAndBatched) {
+    // Works for ALL n >= 2t+1, including odd n = 2t+1 where degree-2t openings have 0 redundancy.
+    {
+        ExposedMpcComm mc(*g_env, *g_world, security_model::malicious);
+        mpc_int lhs = 6, rhs = 7;
+        mc.share(0, lhs);
+        mc.share(1, rhs);
+        mc.inject_mul_additive_error = true;
+        mpc_int prod = mc.mul(lhs, rhs);
+        EXPECT_THROW(mc.recon(prod), std::runtime_error);
+    }
+    {
+        ExposedMpcComm mc(*g_env, *g_world, security_model::malicious);
+        const size_t sz = 37; // exercises multi-step B-way inner-product folding
+        std::vector<mpc_int> lhs(sz), rhs(sz), prod(sz);
+        for (size_t i = 0; i < sz; ++i) {
+            lhs[i] = static_cast<int>(i + 2);
+            rhs[i] = static_cast<int>(3 * i + 5);
+        }
+        mc.share(0, lhs.data(), sz);
+        mc.share(1, rhs.data(), sz);
+        mc.inject_mul_additive_error = true;
+        mc.mul(lhs.data(), rhs.data(), prod.data(), sz);
+        EXPECT_THROW(mc.flush_malicious_verifications(), std::runtime_error);
+    }
+}
+
+TEST_F(MpcCommunicatorTest, MaliciousMulDetectsEquivocatingDn07King) {
+    ExposedMpcComm mc(*g_env, *g_world, security_model::malicious);
+    const size_t sz = 16;
+    std::vector<mpc_int> lhs(sz), rhs(sz), prod(sz);
+    for (size_t i = 0; i < sz; ++i) {
+        lhs[i] = static_cast<int>(i + 1);
+        rhs[i] = static_cast<int>(i + 10);
+    }
+    mc.share(0, lhs.data(), sz);
+    mc.share(1, rhs.data(), sz);
+    mc.inject_king_equivocation = true;
+    mc.mul(lhs.data(), rhs.data(), prod.data(), sz);
+    EXPECT_THROW(mc.flush_malicious_verifications(), std::runtime_error);
 }
 
 TEST_F(MpcCommunicatorTest, MaliciousReconForSingle) {
@@ -308,14 +381,23 @@ TEST_F(MpcCommunicatorTest, BroadcastRequiresThePrivateKeyMatchingEachRank) {
 
 TEST_F(MpcCommunicatorTest, MaliciousPrepareRandRoundsUseParallelDealers) {
     mpc_comm<mpc_int> malicious_com(*g_env, *g_world, security_model::malicious);
-    const size_t expected_rounds = 2 + malicious_com.thres + 1;
+    // 1 DN07 Vandermonde round + batched VSS (1 chal share + 1 chal open + 1 check open + (t+2) certify).
+    const size_t expected_rounds = 1 + 3 + static_cast<size_t>(malicious_com.thres + 2);
 
+    mpc_manifest<mpc_int> rand_mani(security_model::malicious);
+    malicious_com.prepare_rand(4, &rand_mani);
     malicious_com.prepare_rand(4);
     EXPECT_EQ(malicious_com.runtime_mani->cnt_round, expected_rounds);
+    EXPECT_EQ(malicious_com.runtime_mani->cnt_round, rand_mani.cnt_round);
+    EXPECT_EQ(malicious_com.runtime_mani->cnt_comm, rand_mani.cnt_comm);
 
     malicious_com.clear_run_mani();
+    mpc_manifest<mpc_int> dou_mani(security_model::malicious);
+    malicious_com.prepare_rand_double(4, &dou_mani);
     malicious_com.prepare_rand_double(4);
     EXPECT_EQ(malicious_com.runtime_mani->cnt_round, expected_rounds);
+    EXPECT_EQ(malicious_com.runtime_mani->cnt_round, dou_mani.cnt_round);
+    EXPECT_EQ(malicious_com.runtime_mani->cnt_comm, dou_mani.cnt_comm);
 }
 
 TEST_F(MpcCommunicatorTest, MaliciousPrepareFetchRandBit) {

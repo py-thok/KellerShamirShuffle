@@ -1,4 +1,5 @@
 #pragma once
+#include <array>
 #include <random>
 #include <map>
 #include <algorithm>
@@ -6,6 +7,8 @@
 #include <stdexcept>
 #include <string>
 
+#include <openssl/evp.h>
+#include <openssl/sha.h>
 #include <boost/mpi.hpp>
 #include "authenticated_broadcast.h"
 
@@ -27,6 +30,8 @@ public:
 	friend std::ostream& operator<<<mpc_int>(std::ostream& os, const mpc_comm& com);
 	mpc_comm(mpi::environment& _env, mpi::communicator& _world,
 		security_model _security = security_model::semi_honest);
+
+	virtual ~mpc_comm() = default;
 
 	const int n; // number of party
 	const int thres, mul_thres;
@@ -55,6 +60,22 @@ public:
 	std::vector<mpc_int> broadcast_fields(const mpc_int* local, const std::vector<int>& counts,
 		mpc_manifest<mpc_int>* mani = nullptr);
 	mpc_int public_challenge(mpc_manifest<mpc_int>* mani = nullptr);
+	std::vector<mpc_int> public_challenges(size_t count, mpc_manifest<mpc_int>* mani = nullptr);
+
+	// Verify all queued DN07 multiplications (GSZ20/BGIN19 inner-product folding +
+	// LN17 single-triple sacrifice) and certify any pending DN07 transcript.
+	void flush_malicious_verifications();
+
+	// Batched Lindell-Nof / GSZ20 degree-t VSS consistency check over `batches`
+	// independent dealer batches, each with `per_batch_count` shares and 1 mask share.
+	void verify_batch_shares_malicious(const std::vector<const mpc_int*>& batch_shares,
+		const std::vector<mpc_int>& batch_masks, size_t per_batch_count,
+		const char* err_msg = "malicious share: inconsistent dealer shares",
+		mpc_manifest<mpc_int>* mani = nullptr);
+
+	// Fast degree-t sharing of a secret `val` into `out[0..n-1]` using precomputed
+	// Lagrange extrapolation (nodes 0..t -> t+1..n) with private_rng.
+	void share_secret_fast_t(const mpc_int& secret, mpc_int* out_shares);
 
 
 	/*
@@ -151,7 +172,47 @@ protected:
 	void joint_random_shares(mpc_int* out, size_t count, mpc_manifest<mpc_int>* mani);
 	void open_public_checked(mpc_int* val, size_t sz, int degree,
 		const shamir_secret_share<mpc_int>& sharing, mpc_manifest<mpc_int>* mani);
+	void open_public_checked_raw(mpc_int* val, size_t sz, int degree,
+		const shamir_secret_share<mpc_int>& sharing, mpc_manifest<mpc_int>* mani);
 	[[noreturn]] void throw_malicious_unimplemented(const char* primitive) const;
+
+	// DN07 Vandermonde + Batched VSS + GSZ20/BGIN19 malicious backend internals.
+	int dn_extract_g_ = 0; // g = n - thres
+	std::vector<std::vector<mpc_int>> vandermonde_;       // [g][n]
+	std::vector<std::vector<mpc_int>> extrap_t_;          // [n - thres][thres + 1]
+	std::vector<std::vector<mpc_int>> extrap_2t_;         // [n - mul_thres][mul_thres + 1]
+	std::unique_ptr<EVP_MD_CTX, decltype(&EVP_MD_CTX_free)> dn_hash_ctx_{nullptr, EVP_MD_CTX_free};
+	bool dn_transcript_dirty_ = false;
+	bool verifying_muls_ = false;
+	std::vector<mpc_int> pending_mul_x_;
+	std::vector<mpc_int> pending_mul_y_;
+	std::vector<mpc_int> pending_mul_z_;
+
+	void init_dn07_tables();
+	void dn_transcript_reset();
+	void dn_transcript_update_bytes(const unsigned char* data, size_t len);
+	void dn_transcript_update_fields(const mpc_int* data, size_t count);
+	void dn_transcript_certify(bool local_ok = true, mpc_manifest<mpc_int>* mani = nullptr);
+
+	std::vector<mpc_int> public_challenges_raw(size_t count, mpc_manifest<mpc_int>* mani = nullptr);
+	void generate_random_shares_dn07(mpc_int* out, size_t count, bool verify_vss,
+		mpc_manifest<mpc_int>* mani = nullptr);
+	void generate_double_shares_dn07(mpc_int* out_pairs, size_t count, bool verify_vss,
+		mpc_manifest<mpc_int>* mani = nullptr);
+	void dn_reduce_raw(mpc_int* val, const mpc_int* rand_dou_pairs, size_t sz,
+		mpc_manifest<mpc_int>* mani = nullptr);
+	void share_secret_fast_2t(const mpc_int& secret, mpc_int* out_shares);
+	mpc_int combine_multilinear_chunked(const std::vector<mpc_int>& theta,
+		const mpc_int* data, size_t count, size_t stride, const mpc_int& mask) const;
+	void verify_batch_shares_raw(const std::vector<const mpc_int*>& batch_shares,
+		const std::vector<mpc_int>& batch_masks, size_t per_batch_count,
+		size_t stride, const char* err_msg, mpc_manifest<mpc_int>* mani = nullptr);
+	void exchange_all_to_all_fields(const mpc_int* local, size_t count,
+		std::vector<mpc_int>& all_out, mpc_manifest<mpc_int>* mani = nullptr);
+
+	// Test hooks (no-op in production; overridden only in ExposedMpcComm tests).
+	virtual void test_hook_after_dn_reduce(mpc_int* /*res*/, size_t /*sz*/) {}
+	virtual void test_hook_corrupt_dn_king_broadcast(int /*peer*/, mpc_int* /*slice*/, size_t /*len*/) {}
 
 	void share_semi_honest(int who, mpc_int& val, mpc_manifest<mpc_int>* mani = nullptr);
 	void share_semi_honest(int who, mpc_int val[], size_t sz, mpc_manifest<mpc_int>* mani = nullptr);
