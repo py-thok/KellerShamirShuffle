@@ -89,9 +89,11 @@ mpc_comm<mpc_int>::mpc_comm(mpi::environment& _env, mpi::communicator& _world,
 	if (is_malicious()) {
 		if (n < 3) throw std::invalid_argument("malicious Shamir MPC requires at least three parties");
 		authenticated = std::make_unique<authenticated_broadcast>(world, thres);
-		init_dn07_tables();
 	}
 	else eng.seed(me);
+	if (n >= 3) {
+		init_dn07_tables();
+	}
 	if (me != 0) {
 		if (!DEBUG_MPC_COMM) {
 			std::cout.setstate(std::ios_base::failbit);
@@ -1307,7 +1309,7 @@ void mpc_comm<mpc_int>::dn_reduce_raw(mpc_int* val, const mpc_int* rand_dou_pair
 			}
 			world.recv(0, 17, opened.data(), sz);
 		}
-		dn_transcript_update_fields(opened.data(), sz);
+		if (is_malicious()) dn_transcript_update_fields(opened.data(), sz);
 		for (size_t i = 0; i < sz; ++i) {
 			val[i] = opened[i] - rand_dou_pairs[i << 1];
 		}
@@ -1388,7 +1390,7 @@ void mpc_comm<mpc_int>::dn_reduce_raw(mpc_int* val, const mpc_int* rand_dou_pair
 	}
 	mpi::wait_all(reqs.begin(), reqs.end());
 
-	dn_transcript_update_fields(opened.data(), sz);
+	if (is_malicious()) dn_transcript_update_fields(opened.data(), sz);
 	for (size_t i = 0; i < sz; ++i) {
 		val[i] = opened[i] - rand_dou_pairs[i << 1];
 	}
@@ -1786,96 +1788,19 @@ template<typename mpc_int>
 void mpc_comm<mpc_int>::mul_semi_honest(const mpc_int v1[], const mpc_int v2[], mpc_int res[], size_t sz, mpc_manifest<mpc_int>* mani)
 {
 	RECORD;
+	if (sz == 0) return;
+	// Use the same load-balanced DN07 King reduction backend as malicious mode
+	// (without transcript hashing or multiplication checks).
+	std::vector<mpc_int> tmp_dou(mani ? 0 : 2 * sz);
+	fetch_rand_double(sz, tmp_dou.data(), mani);
 	if (mani) {
-		mani->cnt_round += 2;
-		fetch_rand_double(sz, {}, mani);
-		return;
-	} else {
-		runtime_mani->cnt_round += 2;
-	}
-	expand_buffer(sz, mani);
-	if (sz < n) {
-		std::vector<mpc_int> pdou(2 * sz, 0);
-		fetch_rand_double(sz, pdou.data(), mani);
-
-		std::vector<mpi::request> req;
-		if (me != 0) {
-			if (me <= mul_thres) {
-				size_t begin(0), end(sz);
-				for (size_t i(begin); i != end && !mani; ++i) {
-					buf[me][i] = v1[i] * v2[i] + pdou[i << 1 | 1];
-				}
-				isend(req, 0, 0, buf[me].data() + begin, end - begin, mani);
-			}
-		} else {
-			size_t begin(0), end(sz);
-			for (size_t i(begin); i != end && !mani; ++i) {
-				buf[0][i] = v1[i] * v2[i] + pdou[i << 1 | 1];
-			}
-			for (int i(1); i <= mul_thres; ++i) {
-				recv(i, 0, buf[i].data() + begin, end - begin, mani);
-			}
-			const std::vector<int> share_ids =
-				mpc_comm_detail::cyclic_share_ids(0, mul_thres + 1, n);
-			std::vector<mpc_int*> shares;
-			shares.reserve(mul_thres + 1);
-			for (int fr = 0; fr <= mul_thres; ++fr) {
-				shares.push_back(buf[fr].data() + begin);
-			}
-			sss2.reconstruct(share_ids, shares, res + begin, static_cast<int>(end - begin));
-		}
-		mpi::wait_all(req.begin(), req.end());
-		broadcast(&res[0], sz, 0, mani);
-		for (size_t i(0); i != sz && !mani; ++i) {
-			res[i] -= pdou[i << 1];
-		}
+		dn_reduce_raw(nullptr, nullptr, sz, mani);
 		return;
 	}
-	int seglen(sz / n);
-
-
-	assert(sz != 0);
-	std::vector<mpc_int> pdou(2 * sz, 0);
-	fetch_rand_double(sz, pdou.data(), mani);
-
-	std::vector<mpi::request> req;
-	for (int who(0); who != n; ++who) {
-		if (SHOULD_SEND(n, me, who, mul_thres)) {
-			size_t begin(who * seglen), end(who == n - 1 ? sz : begin + seglen);
-			for (size_t i(begin); i != end && !mani; ++i) {
-				buf[who][i] = v1[i] * v2[i] + pdou[i << 1 | 1];
-			}
-			if (who != me) {
-				isend(req, who, 0, buf[who].data() + begin, end - begin, mani);
-			}
-		}
+	for (size_t i = 0; i < sz; ++i) {
+		res[i] = v1[i] * v2[i];
 	}
-	{
-		size_t begin(me * seglen), end(me == n - 1 ? sz : begin + seglen);
-		for (int i(1); i <= mul_thres; ++i) {
-			int fr((me + i) % n);
-			recv(fr, 0, buf[fr].data() + begin, end - begin, mani);
-		}
-		if (!mani) {
-			const std::vector<int> share_ids =
-				mpc_comm_detail::cyclic_share_ids(me, mul_thres + 1, n);
-			std::vector<mpc_int*> shares;
-			shares.reserve(mul_thres + 1);
-			for (int off = 0; off <= mul_thres; ++off) {
-				int fr = (me + off) % n;
-				shares.push_back(buf[fr].data() + begin);
-			}
-			sss2.reconstruct(share_ids, shares, res + begin, static_cast<int>(end - begin));
-		}
-	}
-	mpi::wait_all(req.begin(), req.end());
-	for (int who(0); who != n; ++who) {
-		size_t begin(who * seglen), end(who == n - 1 ? sz : begin + seglen);
-		broadcast(&res[begin], end - begin, who, mani);
-	}
-	for (int i(0); i != sz && !mani; ++i) {
-		res[i] -= pdou[i << 1];
-	}
+	dn_reduce_raw(res, tmp_dou.data(), sz, nullptr);
 }
 
 template<typename mpc_int>
@@ -2113,103 +2038,23 @@ template<typename mpc_int>
 void mpc_comm<mpc_int>::prepare_rand(size_t sz, mpc_manifest<mpc_int>* mani) {
 	RECORD;
 	if (sz == 0) return;
-	if (is_malicious()) {
-		(mani ? mani : runtime_mani)->cnt_rand += sz;
-		if (mani) {
-			generate_random_shares_dn07(nullptr, sz, /*verify_vss=*/true, mani);
-			return;
-		}
-		const size_t start = rand.size();
-		rand.resize(start + sz);
-		generate_random_shares_dn07(rand.data() + start, sz, /*verify_vss=*/true, nullptr);
+	// Unified DN07 Vandermonde extraction for both malicious (verify_vss=true)
+	// and semi-honest (verify_vss=false) modes.
+	(mani ? mani : runtime_mani)->cnt_rand += sz;
+	if (mani) {
+		generate_random_shares_dn07(nullptr, sz, /*verify_vss=*/is_malicious(), mani);
 		return;
 	}
-	size_t seglen(sz / n);
-	expand_buffer(sz, mani);
-	if (mani) {
-		int tmp_rnd = mani->cnt_round;
-		mani->cnt_rand += sz;
-	} else {
-		runtime_mani->cnt_round += 1;
-		runtime_mani->cnt_rand += sz;
-	}
-	rand.resize(rand.size() + sz);
-	mpc_int* pout = &rand[rand.size() - sz];
-	std::vector<mpi::request> req;
-	for (int who(0); who != n; ++who) {
-		if (!SHOULD_SEND(n, me, who, thres)) continue;
-		size_t begin(seglen * who), end(who == n - 1 ? sz : begin + seglen);
-		for (size_t i(begin); i != end && !mani; ++i) {
-			mpc_int t = rand_uniform(mpc_int(), eng);
-			polynomial P = sss.share(t, eng);
-			for (int to(0); to != n; ++to) {
-				buf[to][i] = P(to + 1);
-			}
-		}
-		for (int to(0); to != n; ++to) {
-			if (to != me)
-				isend(req, to, 0, buf[to].data() + begin, end - begin, mani);
-		}
-	}
-	for (int who(0); who != n; ++who) {
-		size_t begin(seglen * who), end(who == n - 1 ? sz : begin + seglen);
-		if (who != me) recv(who, 0, &pout[begin], end - begin, mani);
-		else for (size_t i(begin); i != end && !mani; ++i) pout[i] = buf[me][i];
-		for (int i(1); i <= thres; ++i) {
-			int fr(who + i);
-			if (fr >= n) fr -= n;
-			if (fr != me)
-				recv(fr, 0, buf[fr].data() + begin, end - begin, mani);
-			for (int j(begin); j != end && !mani; ++j) pout[j] += buf[fr][j];
-		}
-	}
-	mpi::wait_all(req.begin(), req.end());
-	if (mani) rand.resize(rand.size() - sz);
+	const size_t start = rand.size();
+	rand.resize(start + sz);
+	generate_random_shares_dn07(rand.data() + start, sz, /*verify_vss=*/is_malicious(), nullptr);
 }
 
 template<typename mpc_int>
 void mpc_comm<mpc_int>::prepare_rand(int who, size_t sz, mpc_manifest<mpc_int>* mani) {
 	RECORD;
-	if (sz == 0) return;
-	if (is_malicious()) {
-		(void)who;
-		prepare_rand(sz, mani);
-		return;
-	}
-	expand_buffer(sz, mani);
-	if (mani) {
-		mani->cnt_rand += sz;
-	} else {
-		runtime_mani->cnt_rand += sz;
-		runtime_mani->cnt_round += 1;
-	}
-	rand.resize(rand.size() + sz);
-	mpc_int* pout = &rand[rand.size() - sz];
-	std::vector<mpi::request> req;
-	if (SHOULD_SEND(n, me, who, thres)) {
-		for (size_t i(0); i != sz && !mani; ++i) {
-			mpc_int t = rand_uniform(mpc_int(), eng);
-			polynomial P = sss.share(t, eng);
-			pout[i] = P(me + 1);
-			for (int to(0); to != n; ++to) {
-				buf[to][i] = P(to + 1);
-			}
-		}
-		for (int to(0); to != n; ++to) {
-			if (to != me)
-				isend(req, to, 0, buf[to].data(), sz, mani);
-		}
-	}
-	if (who != me) recv(who, 0, &pout[0], sz, mani);
-	else for (int i(0); i != sz && !mani; ++i) pout[i] = buf[me][i];
-	for (int i(1); i <= thres; ++i) {
-		int fr(who + i);
-		if (fr >= n) fr -= n;
-		if (fr != me) recv(fr, 0, buf[fr].data(), sz, mani);
-		for (size_t i(0); i != sz && !mani; ++i) pout[i] += buf[fr][i];
-	}
-	mpi::wait_all(req.begin(), req.end());
-	if (mani) rand.resize(rand.size() - sz);
+	(void)who;
+	prepare_rand(sz, mani);
 }
 
 template<typename mpc_int>
@@ -2227,60 +2072,16 @@ template<typename mpc_int>
 void mpc_comm<mpc_int>::prepare_rand_double(size_t sz, mpc_manifest<mpc_int>* mani) {
 	RECORD;
 	if (sz == 0) return;
-	if (is_malicious()) {
-		(mani ? mani : runtime_mani)->cnt_rand_double += sz;
-		if (mani) {
-			generate_double_shares_dn07(nullptr, sz, /*verify_vss=*/true, mani);
-			return;
-		}
-		const size_t start = rand_double.size();
-		rand_double.resize(start + 2 * sz);
-		generate_double_shares_dn07(rand_double.data() + start, sz, /*verify_vss=*/true, nullptr);
-		return;
-	}
-	expand_buffer(2 * sz, mani);
-	size_t seglen(sz / n);
+	// Unified DN07 Vandermonde extraction for both malicious (verify_vss=true)
+	// and semi-honest (verify_vss=false) modes.
+	(mani ? mani : runtime_mani)->cnt_rand_double += sz;
 	if (mani) {
-		mani->cnt_rand_double += sz;
+		generate_double_shares_dn07(nullptr, sz, /*verify_vss=*/is_malicious(), mani);
 		return;
-	} else {
-		runtime_mani->cnt_rand_double += sz;
-		runtime_mani->cnt_round += 1;
 	}
-	rand_double.resize(rand_double.size() + 2 * sz);
-	mpc_int* pout = &rand_double[rand_double.size() - 2 * sz];
-	std::vector<mpi::request> req;
-	for (int who(0); who != n; ++who) {
-		if (!SHOULD_SEND(n, me, who, thres)) continue;
-		size_t begin(seglen * who), end(who == n - 1 ? sz : begin + seglen);
-		for (size_t i(begin); i != end && !mani; ++i) {
-			mpc_int t = rand_uniform(mpc_int(), eng);
-			polynomial P = sss.share(t, eng);
-			polynomial P2 = sss2.share(t, eng);
-			for (int to(0); to != n; ++to) {
-				buf[to][i << 1] = P(to + 1);
-				buf[to][(i << 1) | 1] = P2(to + 1);
-			}
-		}
-		for (int to(0); to != n; ++to) {
-			if (to != me)
-				isend(req, to, 0, buf[to].data() + (begin << 1), 2 * (end - begin), mani);
-		}
-	}
-	for (int who(0); who != n; ++who) {
-		size_t begin(seglen * who), end(who == n - 1 ? sz : begin + seglen);
-		if (who != me) recv(who, 0, &pout[begin << 1], 2 * (end - begin), mani);
-		else for (int i(begin << 1); i != (end << 1) && !mani; ++i) pout[i] = buf[me][i];
-		for (int i(1); i <= thres; ++i) {
-			int fr(who + i);
-			if (fr >= n) fr -= n;
-			if (fr != me)
-				recv(fr, 0, buf[fr].data() + (begin << 1), 2 * (end - begin), mani);
-			for (size_t j(begin << 1); j != (end << 1) && !mani; ++j) pout[j] += buf[fr][j];
-		}
-	}
-	mpi::wait_all(req.begin(), req.end());
-	if (mani) rand_double.resize(rand_double.size() - 2 * sz);
+	const size_t start = rand_double.size();
+	rand_double.resize(start + 2 * sz);
+	generate_double_shares_dn07(rand_double.data() + start, sz, /*verify_vss=*/is_malicious(), nullptr);
 }
 
 template <typename mpc_int>
